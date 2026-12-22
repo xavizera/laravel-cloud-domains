@@ -31,7 +31,7 @@ async fn status(config: Section<CloudDomainsConfig>, console: &mut Console) -> l
     let problems = Domain::query().filter(Domain::operator_error.is_not_null());
     let total = problems.count().await?;
     if total == 0 {
-        return Ok(0);
+        return Ok(u8::from(config.token.is_empty() || config.environment.is_empty()));
     }
 
     let domains = problems.order_by(Domain::created_at.asc()).limit(50).get().await?;

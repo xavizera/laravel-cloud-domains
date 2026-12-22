@@ -17,8 +17,10 @@ final class StatusCommand extends Command
 
     public function handle(): int
     {
-        $this->components->twoColumnDetail('API token', filled(config('cloud-domains.token')) ? 'Set' : '<fg=red>Missing</>');
-        $this->components->twoColumnDetail('Environment', config('cloud-domains.environment') ?: '<fg=red>Missing</>');
+        $hasToken = filled(config('cloud-domains.token'));
+        $environment = config('cloud-domains.environment');
+        $this->components->twoColumnDetail('API token', $hasToken ? 'Set' : '<fg=red>Missing</>');
+        $this->components->twoColumnDetail('Environment', filled($environment) ? $environment : '<fg=red>Missing</>');
 
         $counts = Domain::query()->toBase()->selectRaw('state, count(*) as total')->groupBy('state')->pluck('total', 'state');
 
@@ -30,7 +32,7 @@ final class StatusCommand extends Command
         $total = $problems->count();
 
         if ($total === 0) {
-            return self::SUCCESS;
+            return $hasToken && filled($environment) ? self::SUCCESS : self::FAILURE;
         }
 
         $this->newLine();

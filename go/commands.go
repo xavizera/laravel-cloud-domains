@@ -49,8 +49,11 @@ func (s *statusCommand) Run(ctx context.Context, c *console.Console) error {
 
 	problems := model.Query[Domain]().WhereNotNull("operator_error")
 	total, err := problems.Count(ctx)
-	if err != nil || total == 0 {
+	if err != nil {
 		return err
+	}
+	if total == 0 {
+		return s.domains.configured()
 	}
 	domains, err := problems.Oldest().Limit(50).Get(ctx)
 	if err != nil {

@@ -315,7 +315,7 @@ async fn missing_settings_are_reported() -> laravel::Result<()> {
                 .assert_error_output_contains("LARAVEL_CLOUD_API_TOKEN");
             app.command("cloud-domains:status")
                 .await
-                .assert_successful()
+                .assert_failed()
                 .assert_output_contains("Missing");
 
             let error = add(&new_team().await?).await.expect_err("a missing setting");

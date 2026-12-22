@@ -276,6 +276,7 @@ func TestTheSyncRunsEveryMinuteAndNeedsConfiguration(t *testing.T) {
 		team := newTeam(t, client)
 
 		client.Command("cloud-domains:sync").AssertFailed().AssertErrorOutputContains("LARAVEL_CLOUD_API_TOKEN")
+		client.Command("cloud-domains:status").AssertFailed().AssertOutputContains("Missing")
 
 		if _, err := clouddomains.Add(client.Context(), team, "portal.example.com"); !errors.Is(err, clouddomains.ErrNotConfigured) {
 			t.Fatalf("got %v without %s", err, setting)

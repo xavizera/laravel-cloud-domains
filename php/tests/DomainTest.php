@@ -237,6 +237,8 @@ final class DomainTest extends TestCase
     {
         config([$setting => null]);
 
+        $this->artisan('cloud-domains:status')->expectsOutputToContain('Missing')->assertFailed();
+
         try {
             $this->team()->addCustomDomain('portal.example.com');
             $this->fail('The domain was added.');
