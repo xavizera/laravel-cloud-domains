@@ -402,16 +402,16 @@ class DomainLifecycle
         if ($result->ok() && $result->domain()) {
             $this->apply($domain, $result->domain());
         } elseif ($result->action === Action::ConfirmMissing) {
-            $this->apply($domain, new CloudDomain((string) $domain->cloud_id, $domain->hostname, 'failed', 'failed', 'failed'));
+            $this->apply($domain, new CloudDomain((string) $domain->cloud_id, $domain->hostname, 'failed', 'failed', 'failed'), gone: true);
         } else {
             $this->postpone($domain, $result);
         }
     }
 
     /**
-     * Record what Laravel Cloud says about a domain.
+     * Record what Laravel Cloud says about a domain, or that it confirmed that the domain is gone.
      */
-    private function apply(Domain $domain, CloudDomain $cloud): void
+    private function apply(Domain $domain, CloudDomain $cloud, bool $gone = false): void
     {
         [$state, $reason] = CloudDomain::stateFor($cloud->hostnameStatus, $cloud->sslStatus, $cloud->originStatus);
 
@@ -427,8 +427,8 @@ class DomainLifecycle
             $changes['dns_records'] = $cloud->dnsRecords;
         }
 
-        // Losing readiness doesn't change who holds the hostname, so an active domain keeps resolving.
-        if ($domain->isActive()) {
+        // Losing readiness doesn't change who holds the hostname, so an active domain keeps resolving until it's gone.
+        if ($domain->isActive() && ! $gone) {
             $ready = $state === DomainState::Active;
 
             $this->update($domain, $changes + [
@@ -445,7 +445,9 @@ class DomainLifecycle
             default => ['next_check_at' => $this->nextPendingCheck($domain)],
         }, match ($state) {
             DomainState::Active => DomainActivated::class,
-            DomainState::NeedsAttention => DomainNeedsAttention::class,
+            DomainState::NeedsAttention => $domain->isActive()
+                ? [DomainDeactivated::class, DomainNeedsAttention::class]
+                : DomainNeedsAttention::class,
             default => null,
         });
     }
@@ -517,16 +519,16 @@ class DomainLifecycle
      * Change a domain, unless it changed since it was read.
      *
      * @param  array<string, mixed>  $changes
-     * @param  class-string|null  $event
+     * @param  class-string|list<class-string>|null  $events
      */
-    private function update(Domain $domain, array $changes, ?string $event = null): bool
+    private function update(Domain $domain, array $changes, string|array|null $events = null): bool
     {
-        return $this->locked($domain, function (Domain $current) use ($domain, $changes, $event) {
+        return $this->locked($domain, function (Domain $current) use ($domain, $changes, $events) {
             $current->fill($changes)->save();
 
             $domain->setRawAttributes($current->getAttributes(), true);
 
-            if ($event !== null) {
+            foreach ((array) $events as $event) {
                 $this->events->dispatch(new $event($current));
             }
         });

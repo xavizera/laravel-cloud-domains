@@ -10,7 +10,7 @@ A **claim** is one owner's request to use one hostname. It has a random ID that 
 | `pending_dns` | Waiting for the customer's origin record | No |
 | `pending_tls` | DNS is correct, waiting for the certificate | No |
 | `active` | Ready to serve | Yes |
-| `needs_attention` | Setup failed before the domain became active | No |
+| `needs_attention` | Setup failed, or Cloud confirmed that an active domain is gone | No |
 | `removing` | Disabled, cleaning up on Cloud | No |
 
 A removed claim is deleted from the table.
@@ -20,8 +20,8 @@ A claim may also have a `reason` that the customer can act on:
 | Reason | Meaning |
 | --- | --- |
 | `hostname_unavailable` | Cloud refused the hostname, usually because it is connected elsewhere |
-| `setup_failed` | Cloud stopped trying to connect the domain |
-| `not_ready` | An active domain is no longer fully verified, or is missing from Cloud |
+| `setup_failed` | Cloud stopped trying to connect the domain, or no longer has it |
+| `not_ready` | An active domain is no longer fully verified |
 
 Problems only the operator can fix, such as an invalid token, are kept separately as `operator_error` and are never shown to customers:
 
@@ -55,17 +55,17 @@ A domain that is confirmed missing counts as `failed`.
 
 ### After a claim is active
 
-Once active, a claim stays active until it is removed. What we record depends on what Cloud told us:
+A claim leaves `active` only when it is removed, or when Cloud confirms that its domain is gone. What we do depends on what Cloud told us:
 
 | What happened | Examples | Result |
 | --- | --- | --- |
-| Cloud gave no answer about the domain | A timeout, a 429 or 5xx, a refused token, or a domain that is absent from the list but whose own lookup fails | Keep the status and reason we have. Set `operator_error` if the operator has to act. Try again later |
-| Cloud answered that the domain is not ready | Rule 1 no longer matches, including for values we do not know | Set `not_ready` |
-| Cloud confirmed that the domain is gone | Absent from the list, and its own lookup answers 404 | Set `not_ready` |
+| Cloud gave no answer about the domain | A timeout, a 429 or 5xx, a refused token, or a domain that is absent from the list but whose own lookup fails | Keep the status and reason we have. Set `operator_error` if the operator has to act. Keep resolving, and try again later |
+| Cloud answered that the domain is not ready | Rule 1 no longer matches, including for values we do not know | Set `not_ready`, stay `active` and keep resolving |
+| Cloud confirmed that the domain is gone | Absent from a complete list, and its own lookup answers 404 | Move to `needs_attention` with `setup_failed`, and stop resolving |
 
-Dispatch `DomainNeedsAttention` once, when `not_ready` is set. Clear the reason only when all three statuses are `verified` again.
+Dispatch `DomainNeedsAttention` once, when `not_ready` is set. Clear the reason only when all three statuses are `verified` again. When the domain is gone, dispatch `DomainDeactivated` and then `DomainNeedsAttention`.
 
-The claim keeps resolving in every case. Losing readiness does not change who holds the hostname, and nobody else can add it until the claim is removed. An application that wants to stop serving such a domain can listen for `DomainNeedsAttention` or check the reason.
+The owner keeps the hostname in every case, so nobody else can add it until the claim is removed. A domain that is gone never comes back by itself: the customer asks for a new check, which creates it again as described below.
 
 ## Retrying a failed setup
 

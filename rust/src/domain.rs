@@ -47,10 +47,9 @@ impl State {
 pub enum Reason {
     /// Laravel Cloud refused the hostname, usually because it's connected elsewhere.
     HostnameUnavailable,
-    /// Laravel Cloud stopped trying to connect the domain.
+    /// Laravel Cloud stopped trying to connect the domain, or no longer has it.
     SetupFailed,
-    /// An active domain is no longer fully verified, or is missing from Laravel Cloud. It keeps
-    /// resolving.
+    /// An active domain is no longer fully verified. It keeps resolving.
     NotReady,
 }
 

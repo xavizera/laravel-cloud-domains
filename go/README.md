@@ -96,16 +96,16 @@ err := clouddomains.Verify(ctx, domain)
 | `StatePendingDNS` | Waiting for the A record |
 | `StatePendingTLS` | Waiting for the certificate |
 | `StateActive` | Ready |
-| `StateNeedsAttention` | Couldn't be connected |
+| `StateNeedsAttention` | Couldn't be connected, or is gone from Laravel Cloud |
 | `StateRemoving` | No longer in use, being cleaned up |
 
 `domain.Reason` says what went wrong, or is `nil`:
 
 | Reason | What to do |
 | --- | --- |
-| `ReasonSetupFailed` | Check the DNS records, then call `Verify` to start the setup again |
+| `ReasonSetupFailed` | Laravel Cloud gave up on the domain, or no longer has it. Check the DNS records, then call `Verify` to start the setup again |
 | `ReasonHostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `Verify` |
-| `ReasonNotReady` | Laravel Cloud reported that an active domain is no longer fully verified, or is gone. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `Remove`, then add it again |
+| `ReasonNotReady` | Laravel Cloud reported that an active domain is no longer fully verified. It keeps resolving, but check its DNS records |
 
 Listen for `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved` to follow changes.
 

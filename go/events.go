@@ -7,8 +7,8 @@ type (
 	// DomainActivated means that a domain is ready to serve its owner.
 	DomainActivated struct{ Domain Domain }
 
-	// DomainDeactivated means that an active domain is being removed, and no
-	// longer resolves.
+	// DomainDeactivated means that an active domain no longer resolves, because
+	// it is being removed or is gone from Laravel Cloud.
 	DomainDeactivated struct{ Domain Domain }
 
 	// DomainNeedsAttention means that the setup of a domain failed, or that an

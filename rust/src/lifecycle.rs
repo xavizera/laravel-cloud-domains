@@ -47,6 +47,8 @@ enum Announce {
     Activated,
     Deactivated,
     NeedsAttention,
+    /// An active domain is gone from Laravel Cloud, which is both of the above.
+    Gone,
 }
 
 impl Announce {
@@ -58,6 +60,10 @@ impl Announce {
             Self::Activated => DomainActivated { domain }.dispatch().await,
             Self::Deactivated => DomainDeactivated { domain }.dispatch().await,
             Self::NeedsAttention => DomainNeedsAttention { domain }.dispatch().await,
+            Self::Gone => {
+                DomainDeactivated { domain: domain.clone() }.dispatch().await?;
+                DomainNeedsAttention { domain }.dispatch().await
+            }
         }
     }
 }
@@ -229,7 +235,7 @@ impl CloudDomains {
 
         let outcome = self.cloud.verify(&cloud_id).await;
         if let Some(found) = outcome.domain() {
-            return self.apply(domain, found).await;
+            return self.apply(domain, found, false).await;
         }
         if outcome.action == Action::Operator {
             return self.stop(domain, operator_error(&outcome)).await;
@@ -261,7 +267,7 @@ impl CloudDomains {
             if list.action != Action::Ok {
                 self.postpone(domain, &list).await?;
             } else if let Some(found) = list.find_by_id(&cloud_id) {
-                self.apply(domain, found).await?;
+                self.apply(domain, found, false).await?;
             } else {
                 self.confirm_missing(domain, &cloud_id).await?;
             }
@@ -483,7 +489,7 @@ impl CloudDomains {
     async fn confirm_missing(&self, domain: &mut Domain, cloud_id: &str) -> laravel::Result<()> {
         let outcome = self.cloud.get(cloud_id).await;
         if let Some(found) = outcome.domain() {
-            return self.apply(domain, found).await;
+            return self.apply(domain, found, false).await;
         }
         if outcome.action == Action::ConfirmMissing {
             let failed = Some("failed".to_owned());
@@ -494,14 +500,14 @@ impl CloudDomains {
                 ..CloudDomain::default()
             };
 
-            return self.apply(domain, &missing).await;
+            return self.apply(domain, &missing, true).await;
         }
 
         self.postpone(domain, &outcome).await
     }
 
-    /// Records what Laravel Cloud says about a domain.
-    async fn apply(&self, domain: &mut Domain, found: &CloudDomain) -> laravel::Result<()> {
+    /// Records what Laravel Cloud says about a domain, or that it confirmed that the domain is gone.
+    async fn apply(&self, domain: &mut Domain, found: &CloudDomain, gone: bool) -> laravel::Result<()> {
         let now = now();
         let (state, reason) = state_for(
             found.hostname_status.as_deref(),
@@ -509,9 +515,9 @@ impl CloudDomains {
             found.origin_status.as_deref(),
         );
 
-        let (state, reason, activated_at, next_check_at, announce) = if domain.is_active() {
+        let (state, reason, activated_at, next_check_at, announce) = if domain.is_active() && !gone {
             // Losing readiness doesn't change who holds the hostname, so an active domain keeps
-            // resolving.
+            // resolving until it's gone.
             let reason = (state != State::Active).then_some(Reason::NotReady);
             let announce = if reason.is_some() && domain.reason.is_none() {
                 Announce::NeedsAttention
@@ -529,6 +535,7 @@ impl CloudDomains {
         } else {
             let (activated_at, next_check_at, announce) = match state {
                 State::Active => (Some(now), Some(now + ACTIVE_INTERVAL), Announce::Activated),
+                State::NeedsAttention if domain.is_active() => (domain.activated_at, None, Announce::Gone),
                 State::NeedsAttention => (domain.activated_at, None, Announce::NeedsAttention),
                 _ => (
                     domain.activated_at,

@@ -14,7 +14,7 @@ pub struct DomainActivated {
     pub domain: Domain,
 }
 
-/// An active domain is being removed, and no longer resolves.
+/// An active domain no longer resolves, because it is being removed or is gone from Laravel Cloud.
 #[derive(Event, Queueable)]
 pub struct DomainDeactivated {
     /// The domain.

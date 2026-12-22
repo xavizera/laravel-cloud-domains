@@ -114,16 +114,16 @@ domain.verify().await?;
 | `State::PendingDns` | Waiting for the A record |
 | `State::PendingTls` | Waiting for the certificate |
 | `State::Active` | Ready |
-| `State::NeedsAttention` | Couldn't be connected |
+| `State::NeedsAttention` | Couldn't be connected, or is gone from Laravel Cloud |
 | `State::Removing` | No longer in use, being cleaned up |
 
 `domain.reason` says what went wrong, or is `None`:
 
 | Reason | What to do |
 | --- | --- |
-| `Reason::SetupFailed` | Check the DNS records, then call `verify` to start the setup again |
+| `Reason::SetupFailed` | Laravel Cloud gave up on the domain, or no longer has it. Check the DNS records, then call `verify` to start the setup again |
 | `Reason::HostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `verify` |
-| `Reason::NotReady` | Laravel Cloud reported that an active domain is no longer fully verified, or is gone. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `remove`, then add it again |
+| `Reason::NotReady` | Laravel Cloud reported that an active domain is no longer fully verified. It keeps resolving, but check its DNS records |
 
 Listen for `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved` to follow changes:
 

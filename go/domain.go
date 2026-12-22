@@ -41,10 +41,11 @@ const (
 	// ReasonHostnameUnavailable means that Laravel Cloud refused the hostname,
 	// usually because it's connected elsewhere.
 	ReasonHostnameUnavailable Reason = "hostname_unavailable"
-	// ReasonSetupFailed means that Laravel Cloud stopped trying to connect the domain.
+	// ReasonSetupFailed means that Laravel Cloud stopped trying to connect the
+	// domain, or no longer has it.
 	ReasonSetupFailed Reason = "setup_failed"
-	// ReasonNotReady means that an active domain is no longer fully verified, or
-	// is missing from Laravel Cloud. It keeps resolving.
+	// ReasonNotReady means that an active domain is no longer fully
+	// verified. It keeps resolving.
 	ReasonNotReady Reason = "not_ready"
 )
 

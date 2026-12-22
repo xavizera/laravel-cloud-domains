@@ -1250,7 +1250,7 @@
       ]
     },
     {
-      "name": "a domain deleted on Cloud is flagged only after a second look",
+      "name": "a domain deleted on Cloud stops resolving until it is connected again",
       "steps": [
         {
           "add": {
@@ -1313,8 +1313,69 @@
           "expect": {
             "claims": {
               "a": {
+                "state": "needs_attention",
+                "reason": "setup_failed",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainDeactivated",
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "list",
+              "get"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "needs_attention",
+                "reason": "setup_failed",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        },
+        {
+          "cloud": {
+            "delete": [
+              404
+            ],
+            "create": [
+              "domain-pending-second"
+            ],
+            "list": [
+              "list-without-claim",
+              "list-second-verified"
+            ]
+          }
+        },
+        {
+          "verify": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
                 "state": "active",
-                "reason": "not_ready",
+                "reason": null,
                 "operator_error": null
               }
             },
@@ -1322,12 +1383,15 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "DomainNeedsAttention"
+              "DomainActivated"
             ],
             "requests": [
+              "delete",
               "list",
-              "get"
-            ]
+              "create",
+              "list"
+            ],
+            "keys": 2
           }
         }
       ]
@@ -1410,7 +1474,7 @@
       ]
     },
     {
-      "name": "a domain that looks deleted is flagged only once Cloud confirms it",
+      "name": "a domain that looks deleted keeps resolving until Cloud confirms it",
       "steps": [
         {
           "add": {
@@ -1508,6 +1572,87 @@
           "expect": {
             "claims": {
               "a": {
+                "state": "needs_attention",
+                "reason": "setup_failed",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainDeactivated",
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "list",
+              "get"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a flagged domain stops resolving once Cloud confirms it is deleted",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-origin-lost"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
                 "state": "active",
                 "reason": "not_ready",
                 "operator_error": null
@@ -1517,6 +1662,43 @@
               "portal.example.com": "team:1"
             },
             "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-without-claim"
+            ],
+            "get": [
+              404
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "needs_attention",
+                "reason": "setup_failed",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainDeactivated",
               "DomainNeedsAttention"
             ],
             "requests": [

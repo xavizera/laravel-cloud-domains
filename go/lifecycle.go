@@ -155,7 +155,7 @@ func (c *CloudDomains) refresh(ctx context.Context, domain *Domain) error {
 
 	result := c.cloud.Verify(ctx, *domain.CloudID)
 	if found := result.Domain(); found != nil {
-		return c.apply(ctx, domain, *found)
+		return c.apply(ctx, domain, *found, false)
 	}
 	if result.Action == cloud.Operator {
 		return c.stop(ctx, domain, operatorError(result))
@@ -195,7 +195,7 @@ func (c *CloudDomains) poll(ctx context.Context) error {
 		if list.Action != cloud.OK {
 			err = c.postpone(ctx, domain, list)
 		} else if found := list.FindByID(*domain.CloudID); found != nil {
-			err = c.apply(ctx, domain, *found)
+			err = c.apply(ctx, domain, *found, false)
 		} else {
 			err = c.confirmMissing(ctx, domain)
 		}
@@ -415,19 +415,20 @@ func (c *CloudDomains) deleteFromCloud(ctx context.Context, domain *Domain) (boo
 func (c *CloudDomains) confirmMissing(ctx context.Context, domain *Domain) error {
 	result := c.cloud.Get(ctx, *domain.CloudID)
 	if found := result.Domain(); found != nil {
-		return c.apply(ctx, domain, *found)
+		return c.apply(ctx, domain, *found, false)
 	}
 	if result.Action == cloud.ConfirmMissing {
 		return c.apply(ctx, domain, cloud.Domain{
 			ID: *domain.CloudID, HostnameStatus: new("failed"), SSLStatus: new("failed"), OriginStatus: new("failed"),
-		})
+		}, true)
 	}
 
 	return c.postpone(ctx, domain, result)
 }
 
-// apply records what Laravel Cloud says about a domain.
-func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Domain) error {
+// apply records what Laravel Cloud says about a domain, or that it confirmed
+// that the domain is gone.
+func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Domain, gone bool) error {
 	now := date.Now(ctx)
 	state, reason := stateFor(found.HostnameStatus, found.SSLStatus, found.OriginStatus)
 
@@ -444,9 +445,9 @@ func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Do
 
 	var announce newEvent
 
-	if domain.IsActive() {
+	if domain.IsActive() && !gone {
 		// Losing readiness doesn't change who holds the hostname, so an active
-		// domain keeps resolving.
+		// domain keeps resolving until it's gone.
 		changes["reason"] = nil
 		changes["next_check_at"] = now.Add(activeInterval)
 		if state != StateActive {
@@ -469,6 +470,11 @@ func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Do
 		announce = activated
 	case StateNeedsAttention:
 		changes["next_check_at"] = nil
+		if domain.IsActive() {
+			_, err := c.update(ctx, domain, changes, deactivated, needsAttention)
+
+			return err
+		}
 		announce = needsAttention
 	default:
 		changes["next_check_at"] = nextPendingCheck(domain, now)
@@ -561,18 +567,23 @@ func due(ctx context.Context, in []State) *model.Builder[Domain] {
 }
 
 // update changes a domain, unless it changed since it was read.
-func (c *CloudDomains) update(ctx context.Context, domain *Domain, changes db.Values, announce newEvent) (bool, error) {
+func (c *CloudDomains) update(ctx context.Context, domain *Domain, changes db.Values, announce ...newEvent) (bool, error) {
 	var updated Domain
 	ok, err := locked(ctx, domain, func(ctx context.Context, current *Domain) error {
 		if err := model.Update(ctx, current, changes); err != nil {
 			return err
 		}
 		updated = *current
-		if announce == nil {
-			return nil
+		for _, newEvent := range announce {
+			if newEvent == nil {
+				continue
+			}
+			if err := event.Dispatch(ctx, newEvent(updated)); err != nil {
+				return err
+			}
 		}
 
-		return event.Dispatch(ctx, announce(updated))
+		return nil
 	})
 	if ok {
 		replace(domain, updated)

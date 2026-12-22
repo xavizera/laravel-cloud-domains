@@ -142,18 +142,18 @@ Domain::query()
 | `PendingDns` | Waiting for the A record |
 | `PendingTls` | Waiting for the certificate |
 | `Active` | Ready |
-| `NeedsAttention` | Couldn't be connected |
+| `NeedsAttention` | Couldn't be connected, or is gone from Laravel Cloud |
 | `Removing` | No longer in use, being cleaned up |
 
 `$domain->reason` says what went wrong:
 
 | Reason | What to do |
 | --- | --- |
-| `SetupFailed` | Check the DNS records, then call `verify()` to start the setup again |
+| `SetupFailed` | Laravel Cloud gave up on the domain, or no longer has it. Check the DNS records, then call `verify()` to start the setup again |
 | `HostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `verify()` |
-| `NotReady` | Laravel Cloud reported that an active domain is no longer fully verified, or is gone. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `remove()`, then add it again |
+| `NotReady` | Laravel Cloud reported that an active domain is no longer fully verified. It keeps resolving, but check its DNS records |
 
-If Laravel Cloud can't be reached or gives no clear answer, nothing changes and the package tries again later.
+If Laravel Cloud can't be reached or gives no clear answer, active domains keep resolving and the package tries again later. A domain stops resolving only when you remove it, or when Laravel Cloud confirms that it's gone. Active domains are checked once a day, so that can take a day to notice.
 
 These events are dispatched as things change: `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved`.
 
