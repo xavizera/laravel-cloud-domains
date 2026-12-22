@@ -20,7 +20,8 @@ abstract class DomainJob implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable;
 
-    public int $timeout = 120;
+    // Below the 90 seconds after which Laravel's default queues hand a job to another worker.
+    public int $timeout = 80;
 
     public int $maxExceptions = 1;
 
