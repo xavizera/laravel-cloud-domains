@@ -1,0 +1,72 @@
+{
+  "data": [
+    {
+      "id": "domain-9",
+      "type": "domains",
+      "attributes": {
+        "name": "other.example.com",
+        "type": "root",
+        "hostname_status": "verified",
+        "ssl_status": "verified",
+        "origin_status": "verified",
+        "redirect": null,
+        "last_verified_at": "2026-01-01T00:10:00.000000Z",
+        "created_at": "2026-01-01T00:00:00.000000Z"
+      },
+      "relationships": {
+        "environment": {
+          "data": {
+            "type": "environments",
+            "id": "env-1"
+          }
+        }
+      },
+      "links": {
+        "self": {
+          "href": "https://cloud.laravel.com/api/domains/domain-9"
+        }
+      }
+    },
+    {
+      "id": "domain-1",
+      "type": "domains",
+      "attributes": {
+        "name": "portal.example.com",
+        "type": "root",
+        "hostname_status": "verified",
+        "ssl_status": "verified",
+        "origin_status": "verified",
+        "redirect": null,
+        "last_verified_at": "2026-01-01T00:10:00.000000Z",
+        "created_at": "2026-01-01T00:00:00.000000Z"
+      },
+      "relationships": {
+        "environment": {
+          "data": {
+            "type": "environments",
+            "id": "env-1"
+          }
+        }
+      },
+      "links": {
+        "self": {
+          "href": "https://cloud.laravel.com/api/domains/domain-1"
+        }
+      }
+    }
+  ],
+  "links": {
+    "first": "https://cloud.laravel.com/api/environments/env-1/domains?page=1",
+    "last": "https://cloud.laravel.com/api/environments/env-1/domains?page=1"
+  },
+  "meta": {
+    "current_page": 1,
+    "from": 1,
+    "last_page": 1,
+    "links": [],
+    "path": "https://cloud.laravel.com/api/environments/env-1/domains",
+    "per_page": 100,
+    "to": 2,
+    "total": 2
+  }
+}

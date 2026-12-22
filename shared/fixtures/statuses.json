@@ -1,0 +1,102 @@
+{
+  "cases": [
+    {
+      "hostname_status": "verified",
+      "ssl_status": "verified",
+      "origin_status": "verified",
+      "state": "active",
+      "reason": null
+    },
+    {
+      "hostname_status": "pending",
+      "ssl_status": "pending",
+      "origin_status": "pending",
+      "state": "pending_dns",
+      "reason": null
+    },
+    {
+      "hostname_status": "verified",
+      "ssl_status": "pending",
+      "origin_status": "pending",
+      "state": "pending_dns",
+      "reason": null
+    },
+    {
+      "hostname_status": "pending",
+      "ssl_status": "verified",
+      "origin_status": "verified",
+      "state": "pending_dns",
+      "reason": null
+    },
+    {
+      "hostname_status": "verified",
+      "ssl_status": "verified",
+      "origin_status": "pending",
+      "state": "pending_dns",
+      "reason": null
+    },
+    {
+      "hostname_status": "verified",
+      "ssl_status": "pending",
+      "origin_status": "verified",
+      "state": "pending_tls",
+      "reason": null
+    },
+    {
+      "hostname_status": "failed",
+      "ssl_status": "failed",
+      "origin_status": "failed",
+      "state": "needs_attention",
+      "reason": "setup_failed"
+    },
+    {
+      "hostname_status": "verified",
+      "ssl_status": "failed",
+      "origin_status": "verified",
+      "state": "needs_attention",
+      "reason": "setup_failed"
+    },
+    {
+      "hostname_status": "verified",
+      "ssl_status": "verified",
+      "origin_status": "disabled",
+      "state": "needs_attention",
+      "reason": "setup_failed"
+    },
+    {
+      "hostname_status": "new_value",
+      "ssl_status": "verified",
+      "origin_status": "verified",
+      "state": "pending_dns",
+      "reason": null
+    },
+    {
+      "hostname_status": "verified",
+      "ssl_status": "new_value",
+      "origin_status": "verified",
+      "state": "pending_tls",
+      "reason": null
+    },
+    {
+      "hostname_status": "verified",
+      "ssl_status": "verified",
+      "origin_status": "new_value",
+      "state": "pending_dns",
+      "reason": null
+    },
+    {
+      "hostname_status": null,
+      "ssl_status": "verified",
+      "origin_status": "verified",
+      "state": "pending_dns",
+      "reason": null
+    },
+    {
+      "hostname_status": "VERIFIED",
+      "ssl_status": "verified",
+      "origin_status": "verified",
+      "state": "pending_dns",
+      "reason": null
+    }
+  ]
+}

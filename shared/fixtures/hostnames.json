@@ -1,0 +1,181 @@
+{
+  "reserved": [
+    "app.example.net",
+    "*.saas.example",
+    "*.laravel.cloud"
+  ],
+  "cases": [
+    {
+      "input": "portal.example.com",
+      "normalized": "portal.example.com"
+    },
+    {
+      "input": "  Portal.Example.COM  ",
+      "normalized": "portal.example.com"
+    },
+    {
+      "input": "portal.example.com.",
+      "normalized": "portal.example.com"
+    },
+    {
+      "input": "example.com",
+      "normalized": "example.com"
+    },
+    {
+      "input": "example.co.uk",
+      "normalized": "example.co.uk"
+    },
+    {
+      "input": "www.example.com",
+      "normalized": "www.example.com"
+    },
+    {
+      "input": "a.b.c.example.com",
+      "normalized": "a.b.c.example.com"
+    },
+    {
+      "input": "xn--bcher-kva.example",
+      "normalized": "xn--bcher-kva.example"
+    },
+    {
+      "input": "1.example.com",
+      "normalized": "1.example.com"
+    },
+    {
+      "input": "a-b--c.example.com",
+      "normalized": "a-b--c.example.com"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
+      "normalized": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "normalized": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "input": "saas.example",
+      "normalized": "saas.example"
+    },
+    {
+      "input": "",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "   ",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": ".",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "localhost",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "portal.example.com..",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "portal..example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": ".example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "*.example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "https://portal.example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "portal.example.com/path",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "portal.example.com:443",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "user@example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "192.0.2.1",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "2001:db8::1",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "[2001:db8::1]",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "example.123",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "-a.example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "a-.example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "_a.example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "port al.example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "b\u00fccher.example",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "portal.example.com\n.evil.example",
+      "error": "invalid_hostname"
+    },
+    {
+      "input": "app.example.net",
+      "error": "reserved_hostname"
+    },
+    {
+      "input": "APP.example.net.",
+      "error": "reserved_hostname"
+    },
+    {
+      "input": "x.saas.example",
+      "error": "reserved_hostname"
+    },
+    {
+      "input": "a.b.saas.example",
+      "error": "reserved_hostname"
+    },
+    {
+      "input": "my-app.laravel.cloud",
+      "error": "reserved_hostname"
+    }
+  ]
+}

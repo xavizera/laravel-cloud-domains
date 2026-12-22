@@ -1,0 +1,47 @@
+{
+  "data": {
+    "id": "domain-1",
+    "type": "domains",
+    "attributes": {
+      "name": "portal.example.com",
+      "type": "root",
+      "stage": "origin",
+      "hostname_status": "failed",
+      "ssl_status": "failed",
+      "origin_status": "failed",
+      "redirect": null,
+      "cloudflare_strategy": "none",
+      "downtime": true,
+      "wildcard_enabled": false,
+      "dns_records": {
+        "ssl": [],
+        "pre_verification": null,
+        "origin": {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10"
+        },
+        "origin_cname": null,
+        "dcv": null
+      },
+      "wildcard": null,
+      "www": null,
+      "action_required": "failed",
+      "last_verified_at": null,
+      "created_at": "2026-01-01T00:00:00.000000Z"
+    },
+    "relationships": {
+      "environment": {
+        "data": {
+          "type": "environments",
+          "id": "env-1"
+        }
+      }
+    },
+    "links": {
+      "self": {
+        "href": "https://cloud.laravel.com/api/domains/domain-1"
+      }
+    }
+  }
+}

@@ -1,0 +1,183 @@
+{
+  "cases": [
+    {
+      "name": "origin only",
+      "input": {
+        "ssl": [],
+        "pre_verification": null,
+        "origin": {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10"
+        },
+        "origin_cname": null,
+        "dcv": null
+      },
+      "output": [
+        {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10",
+          "purpose": "origin"
+        }
+      ]
+    },
+    {
+      "name": "CNAME origin",
+      "input": {
+        "ssl": [],
+        "pre_verification": null,
+        "origin": null,
+        "origin_cname": {
+          "type": "CNAME",
+          "name": "portal.example.com",
+          "value": "target.example.net"
+        },
+        "dcv": null
+      },
+      "output": [
+        {
+          "type": "CNAME",
+          "name": "portal.example.com",
+          "value": "target.example.net",
+          "purpose": "origin"
+        }
+      ]
+    },
+    {
+      "name": "both origins show the A record only",
+      "input": {
+        "ssl": [],
+        "pre_verification": null,
+        "origin": {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10"
+        },
+        "origin_cname": {
+          "type": "CNAME",
+          "name": "portal.example.com",
+          "value": "target.example.net"
+        },
+        "dcv": null
+      },
+      "output": [
+        {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10",
+          "purpose": "origin"
+        }
+      ]
+    },
+    {
+      "name": "all purposes, in a stable order",
+      "input": {
+        "ssl": [
+          {
+            "type": "TXT",
+            "name": "_acme-challenge.portal.example.com",
+            "value": "one"
+          },
+          {
+            "type": "TXT",
+            "name": "_acme-challenge.portal.example.com",
+            "value": "two"
+          }
+        ],
+        "pre_verification": {
+          "type": "TXT",
+          "name": "_cf-custom-hostname.portal.example.com",
+          "value": "example-token"
+        },
+        "origin": {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10"
+        },
+        "origin_cname": null,
+        "dcv": {
+          "type": "CNAME",
+          "name": "_acme-challenge.portal.example.com",
+          "value": "dcv.example.net"
+        }
+      },
+      "output": [
+        {
+          "type": "TXT",
+          "name": "_cf-custom-hostname.portal.example.com",
+          "value": "example-token",
+          "purpose": "ownership"
+        },
+        {
+          "type": "TXT",
+          "name": "_acme-challenge.portal.example.com",
+          "value": "one",
+          "purpose": "certificate"
+        },
+        {
+          "type": "TXT",
+          "name": "_acme-challenge.portal.example.com",
+          "value": "two",
+          "purpose": "certificate"
+        },
+        {
+          "type": "CNAME",
+          "name": "_acme-challenge.portal.example.com",
+          "value": "dcv.example.net",
+          "purpose": "certificate"
+        },
+        {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10",
+          "purpose": "origin"
+        }
+      ]
+    },
+    {
+      "name": "incomplete records are skipped",
+      "input": {
+        "ssl": [
+          {
+            "type": "TXT",
+            "name": "_acme-challenge.portal.example.com",
+            "value": null
+          },
+          {
+            "type": "TXT",
+            "name": null,
+            "value": "two"
+          }
+        ],
+        "pre_verification": null,
+        "origin": {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10"
+        },
+        "origin_cname": null,
+        "dcv": null
+      },
+      "output": [
+        {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10",
+          "purpose": "origin"
+        }
+      ]
+    },
+    {
+      "name": "no records yet",
+      "input": {
+        "ssl": [],
+        "pre_verification": null,
+        "origin": null,
+        "origin_cname": null,
+        "dcv": null
+      },
+      "output": []
+    }
+  ]
+}

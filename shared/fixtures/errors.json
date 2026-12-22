@@ -1,0 +1,244 @@
+{
+  "cases": [
+    {
+      "operation": "create",
+      "status": "timeout",
+      "action": "retry"
+    },
+    {
+      "operation": "create",
+      "status": 429,
+      "action": "retry"
+    },
+    {
+      "operation": "create",
+      "status": 500,
+      "action": "retry"
+    },
+    {
+      "operation": "create",
+      "status": 502,
+      "action": "retry"
+    },
+    {
+      "operation": "create",
+      "status": 503,
+      "action": "retry"
+    },
+    {
+      "operation": "create",
+      "status": 401,
+      "action": "operator"
+    },
+    {
+      "operation": "create",
+      "status": 403,
+      "action": "operator"
+    },
+    {
+      "operation": "list",
+      "status": "timeout",
+      "action": "retry"
+    },
+    {
+      "operation": "list",
+      "status": 429,
+      "action": "retry"
+    },
+    {
+      "operation": "list",
+      "status": 500,
+      "action": "retry"
+    },
+    {
+      "operation": "list",
+      "status": 502,
+      "action": "retry"
+    },
+    {
+      "operation": "list",
+      "status": 503,
+      "action": "retry"
+    },
+    {
+      "operation": "list",
+      "status": 401,
+      "action": "operator"
+    },
+    {
+      "operation": "list",
+      "status": 403,
+      "action": "operator"
+    },
+    {
+      "operation": "get",
+      "status": "timeout",
+      "action": "retry"
+    },
+    {
+      "operation": "get",
+      "status": 429,
+      "action": "retry"
+    },
+    {
+      "operation": "get",
+      "status": 500,
+      "action": "retry"
+    },
+    {
+      "operation": "get",
+      "status": 502,
+      "action": "retry"
+    },
+    {
+      "operation": "get",
+      "status": 503,
+      "action": "retry"
+    },
+    {
+      "operation": "get",
+      "status": 401,
+      "action": "operator"
+    },
+    {
+      "operation": "get",
+      "status": 403,
+      "action": "operator"
+    },
+    {
+      "operation": "delete",
+      "status": "timeout",
+      "action": "retry"
+    },
+    {
+      "operation": "delete",
+      "status": 429,
+      "action": "retry"
+    },
+    {
+      "operation": "delete",
+      "status": 500,
+      "action": "retry"
+    },
+    {
+      "operation": "delete",
+      "status": 502,
+      "action": "retry"
+    },
+    {
+      "operation": "delete",
+      "status": 503,
+      "action": "retry"
+    },
+    {
+      "operation": "delete",
+      "status": 401,
+      "action": "operator"
+    },
+    {
+      "operation": "delete",
+      "status": 403,
+      "action": "operator"
+    },
+    {
+      "operation": "create",
+      "status": 404,
+      "action": "operator"
+    },
+    {
+      "operation": "create",
+      "status": 400,
+      "action": "operator"
+    },
+    {
+      "operation": "create",
+      "status": 409,
+      "action": "retry"
+    },
+    {
+      "operation": "create",
+      "status": 409,
+      "action": "retry",
+      "code": "idempotency_key_in_use"
+    },
+    {
+      "operation": "create",
+      "status": 409,
+      "action": "find",
+      "code": "idempotency_key_response_unavailable"
+    },
+    {
+      "operation": "create",
+      "status": 422,
+      "action": "retry_limited",
+      "field": "name"
+    },
+    {
+      "operation": "create",
+      "status": 422,
+      "action": "operator",
+      "field": "cloudflare_strategy"
+    },
+    {
+      "operation": "create",
+      "status": 422,
+      "action": "operator",
+      "code": "idempotency_key_reused"
+    },
+    {
+      "operation": "list",
+      "status": 404,
+      "action": "operator"
+    },
+    {
+      "operation": "get",
+      "status": 404,
+      "action": "confirm_missing"
+    },
+    {
+      "operation": "delete",
+      "status": 404,
+      "action": "confirm_missing"
+    },
+    {
+      "operation": "delete",
+      "status": 409,
+      "action": "retry"
+    },
+    {
+      "operation": "verify",
+      "status": "timeout",
+      "action": "ignore"
+    },
+    {
+      "operation": "verify",
+      "status": 409,
+      "action": "ignore"
+    },
+    {
+      "operation": "verify",
+      "status": 429,
+      "action": "ignore"
+    },
+    {
+      "operation": "verify",
+      "status": 500,
+      "action": "ignore"
+    },
+    {
+      "operation": "verify",
+      "status": 401,
+      "action": "operator"
+    },
+    {
+      "operation": "verify",
+      "status": 403,
+      "action": "operator"
+    },
+    {
+      "operation": "verify",
+      "status": 404,
+      "action": "ignore"
+    }
+  ]
+}

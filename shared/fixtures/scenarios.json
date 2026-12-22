@@ -1,0 +1,2449 @@
+{
+  "environment": "env-1",
+  "scenarios": [
+    {
+      "name": "a domain goes from claim to active",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ],
+            "keys": 1
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-pending-tls"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_tls",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainActivated"
+            ],
+            "requests": [
+              "list"
+            ],
+            "keys": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "nothing reaches Cloud without proof",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "travel": 5
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "awaiting_ownership",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unproven claim expires after 48 hours",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "travel": 2875
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "awaiting_ownership",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "a new claim needs a new token",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "travel": 2880
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        },
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "b"
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "b": {
+                "state": "awaiting_ownership",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "the same owner gets the same claim for case variants",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "PORTAL.example.com.",
+            "as": "b"
+          }
+        },
+        {
+          "expect": {
+            "same": [
+              "a",
+              "b"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unproven claim does not block the real owner",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "add": {
+            "owner": "team:2",
+            "hostname": "portal.example.com",
+            "as": "b"
+          }
+        },
+        {
+          "publish": "b"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "awaiting_ownership",
+                "reason": null,
+                "operator_error": null
+              },
+              "b": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:2"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "only the first owner to prove a hostname wins",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "add": {
+            "owner": "team:2",
+            "hostname": "portal.example.com",
+            "as": "b"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "publish": "b"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              },
+              "b": {
+                "state": "awaiting_ownership",
+                "reason": "hostname_unavailable",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ],
+            "keys": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a proven hostname cannot be claimed by another owner",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "add": {
+            "owner": "team:2",
+            "hostname": "portal.example.com",
+            "error": "hostname_unavailable"
+          }
+        }
+      ]
+    },
+    {
+      "name": "syncing twice does not repeat events",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": [
+              "list"
+            ],
+            "keys": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a domain on a later page is found",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-page-1",
+              "list-page-2"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list",
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a create that times out is repeated with the same key",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "timeout"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified"
+            ],
+            "requests": [
+              "create"
+            ],
+            "keys": 1
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create",
+              "list"
+            ],
+            "keys": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a create whose response is lost is found by name",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "error-key-unavailable"
+            ],
+            "list": [
+              "list-pending",
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified"
+            ],
+            "requests": [
+              "create",
+              "list",
+              "list"
+            ],
+            "keys": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a hostname Cloud refuses is retried briefly and never adopted",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "error-hostname"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified"
+            ],
+            "requests": [
+              "create"
+            ]
+          }
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "create": [
+              "error-hostname"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "create": [
+              "error-hostname"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "create": [
+              "error-hostname"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "create": [
+              "error-hostname"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create",
+              "create",
+              "create",
+              "create"
+            ]
+          }
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "create": [
+              "error-hostname"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "needs_attention",
+                "reason": "hostname_unavailable",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "create"
+            ],
+            "keys": 1
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "verify": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create",
+              "list"
+            ],
+            "keys": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a rejected token is an operator problem",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              403
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": "unauthorized"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified"
+            ],
+            "requests": [
+              "create"
+            ]
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": "unauthorized"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        },
+        {
+          "travel": 55
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create",
+              "list"
+            ],
+            "keys": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a failed setup is created again only when asked",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "travel": 5
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-failed"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "needs_attention",
+                "reason": "setup_failed",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "create",
+              "list",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "needs_attention",
+                "reason": "setup_failed",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        },
+        {
+          "cloud": {
+            "delete": [
+              204
+            ],
+            "create": [
+              "domain-pending-second"
+            ],
+            "list": [
+              "list-second-verified"
+            ]
+          }
+        },
+        {
+          "verify": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainActivated"
+            ],
+            "requests": [
+              "delete",
+              "create",
+              "list"
+            ],
+            "keys": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "a manual check asks Cloud to verify",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "cloud": {
+            "verify": [
+              "domain-verified"
+            ]
+          }
+        },
+        {
+          "verify": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list",
+              "verify"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a rate limited manual check changes nothing",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "cloud": {
+            "verify": [
+              429
+            ]
+          }
+        },
+        {
+          "verify": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified"
+            ],
+            "requests": [
+              "create",
+              "list",
+              "verify"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "an active domain that loses readiness keeps resolving",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-origin-lost"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": "not_ready",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-origin-lost"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": "not_ready",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": [
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": [
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a domain deleted on Cloud is flagged only after a second look",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-without-claim"
+            ],
+            "get": [
+              404
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": "not_ready",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "list",
+              "get"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a provider outage keeps the last known state",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              503
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": [
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "removing disables at once and frees the hostname after cleanup",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "cloud": {
+            "delete": [
+              503
+            ]
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "removing",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainDeactivated"
+            ],
+            "requests": [
+              "delete"
+            ]
+          }
+        },
+        {
+          "add": {
+            "owner": "team:2",
+            "hostname": "portal.example.com",
+            "error": "hostname_unavailable"
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "cloud": {
+            "delete": [
+              204
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainRemoved"
+            ],
+            "requests": [
+              "delete"
+            ]
+          }
+        },
+        {
+          "add": {
+            "owner": "team:2",
+            "hostname": "portal.example.com",
+            "as": "b"
+          }
+        },
+        {
+          "expect": {
+            "claims": {
+              "b": {
+                "state": "awaiting_ownership",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "a delete that finds nothing is confirmed against the environment",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "cloud": {
+            "delete": [
+              404
+            ],
+            "list": [
+              "list-without-claim"
+            ]
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainDeactivated",
+              "DomainRemoved"
+            ],
+            "requests": [
+              "delete",
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "losing access is not mistaken for a deleted domain",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "cloud": {
+            "delete": [
+              404
+            ],
+            "list": [
+              404
+            ]
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "removing",
+                "reason": null,
+                "operator_error": "environment_unavailable"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainDeactivated"
+            ],
+            "requests": [
+              "delete",
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "removing before proof sends nothing",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainRemoved"
+            ],
+            "requests": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "removing after an uncertain create cleans up the exact domain",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "timeout"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "delete": [
+              204
+            ]
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainRemoved"
+            ],
+            "requests": [
+              "create",
+              "create",
+              "delete"
+            ],
+            "keys": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "removing long after an uncertain create needs an operator",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "timeout"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "removing",
+                "reason": null,
+                "operator_error": "create_unconfirmed"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 60
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-without-claim"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainRemoved"
+            ],
+            "requests": [
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a missing owner never resolves",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "orphan": "team:1"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "a changed environment is never touched",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "environment": "env-2"
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": "environment_mismatch"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": []
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "removing",
+                "reason": null,
+                "operator_error": "environment_mismatch"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainDeactivated"
+            ],
+            "requests": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "a create still uncertain after 24 hours is never repeated blindly",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "timeout"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": "create_unconfirmed"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ],
+            "keys": 1
+          }
+        },
+        {
+          "travel": 60
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-without-claim",
+              "list-pending"
+            ],
+            "create": [
+              "domain-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "list",
+              "create",
+              "list"
+            ],
+            "keys": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "removing after a rejected create sends nothing",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              403
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainRemoved"
+            ],
+            "requests": [
+              "create"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a domain being removed cannot be added again yet",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "publish": "a"
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "cloud": {
+            "delete": [
+              503
+            ]
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "error": "hostname_unavailable"
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "cloud": {
+            "delete": [
+              204
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "b"
+          }
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null,
+              "b": {
+                "state": "awaiting_ownership",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "OwnershipVerified",
+              "DomainRemoved"
+            ],
+            "requests": [
+              "create",
+              "list",
+              "delete",
+              "delete"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
