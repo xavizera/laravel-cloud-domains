@@ -127,10 +127,12 @@ async fn retry_after_may_be_a_date(app: Application) {
 }
 
 #[laravel::test(app = bare)]
-async fn an_endless_list_is_not_trusted(_app: Application) {
-    let http = client::fake().with("*", json!({ "data": [], "links": { "next": "more" } }));
+async fn a_list_can_end_on_page_100(_app: Application) {
+    let http = client::fake()
+        .with("*page=100", json!({ "data": [] }))
+        .with("*", json!({ "data": [], "links": { "next": "more" } }));
 
-    assert_eq!(Client::new("secret").list("env-1").await.action, Action::Retry);
+    assert_eq!(Client::new("secret").list("env-1").await.action, Action::Ok);
     http.assert_sent_count(100);
 }
 

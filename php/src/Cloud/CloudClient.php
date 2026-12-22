@@ -74,7 +74,7 @@ class CloudClient
         }
 
         // An incomplete list could make a domain look deleted.
-        return new Result(Action::Retry);
+        return new Result(Action::Operator, error: OperatorError::PaginationLimitExceeded);
     }
 
     public function get(string $id): Result

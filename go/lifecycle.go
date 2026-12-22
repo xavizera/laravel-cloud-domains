@@ -470,9 +470,7 @@ func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Do
 		changes["next_check_at"] = now.Add(activeInterval)
 		if state != StateActive {
 			changes["reason"] = ReasonNotReady
-			if domain.Reason == nil {
-				announce = needsAttention
-			}
+			announce = needsAttention
 		}
 		_, err := c.update(ctx, domain, changes, announce)
 
@@ -536,7 +534,10 @@ func nextPendingCheck(domain *Domain, now time.Time) time.Time {
 }
 
 func (c *CloudDomains) postpone(ctx context.Context, domain *Domain, result cloud.Result) error {
-	if result.Action == cloud.Operator {
+	switch result.Action {
+	case cloud.PaginationLimit:
+		return c.stop(ctx, domain, OperatorErrorPaginationLimitExceeded)
+	case cloud.Operator:
 		return c.stop(ctx, domain, operatorError(result))
 	}
 
@@ -583,10 +584,15 @@ func due(ctx context.Context, in []State) *model.Builder[Domain] {
 func (c *CloudDomains) update(ctx context.Context, domain *Domain, changes db.Values, announce ...newEvent) (bool, error) {
 	var updated Domain
 	ok, err := locked(ctx, domain, func(ctx context.Context, current *Domain) error {
+		wasNotReady := current.notReady()
 		if err := model.Update(ctx, current, changes); err != nil {
 			return err
 		}
 		updated = *current
+		if wasNotReady && updated.notReady() {
+			// This loss of readiness was already reported.
+			return nil
+		}
 		for _, newEvent := range announce {
 			if newEvent == nil {
 				continue

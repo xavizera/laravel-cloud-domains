@@ -13,6 +13,7 @@ use PHPUnit\Framework\Attributes\Test;
 use Xavizera\CloudDomains\Cloud\Action;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\CloudDomains;
+use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
@@ -68,6 +69,42 @@ final class DomainTest extends TestCase
 
         // Removing twice is harmless.
         $domain->remove();
+    }
+
+    #[Test]
+    public function cleaning_up_failed_setups_keeps_previously_active_domains(): void
+    {
+        $fake = CloudDomains::fake();
+        $team = $this->team();
+        $failed = $fake->fail($team->addCustomDomain('failed.example.com'));
+        $retried = $fake->fail($team->addCustomDomain('retried.example.com'));
+        $active = $fake->activate($team->addCustomDomain('portal.example.com'));
+        $this->app->make(CloudClient::class)->delete((string) $active->cloud_id);
+
+        $this->travel(1)->day();
+        $this->app->make(DomainLifecycle::class)->poll();
+        $this->assertSame(DomainState::NeedsAttention, $active->refresh()->state);
+
+        $this->travel(8)->days();
+        $eligible = Domain::query()
+            ->where('state', DomainState::NeedsAttention)
+            ->whereNull('activated_at')
+            ->where('updated_at', '<', now()->subWeek());
+
+        foreach ((clone $eligible)->select('id')->lazyById() as $candidate) {
+            if ($candidate->is($retried)) {
+                $retried->verify();
+                $fake->activate($retried);
+            }
+
+            $candidate->getConnection()->transaction(function () use ($eligible, $candidate) {
+                (clone $eligible)->lockForUpdate()->find($candidate->id)?->remove();
+            }, attempts: 3);
+        }
+
+        $this->assertSame(DomainState::Removing, $failed->refresh()->state);
+        $this->assertSame(DomainState::Active, $retried->refresh()->state);
+        $this->assertSame(DomainState::NeedsAttention, $active->refresh()->state);
     }
 
     #[Test]
@@ -207,9 +244,12 @@ final class DomainTest extends TestCase
 
     #[Test]
     #[DataProvider('settings')]
-    public function missing_configuration_is_reported_before_anything_is_saved(string $setting): void
+    public function missing_configuration_is_reported_before_anything_is_saved(string $setting, ?string $value): void
     {
-        config([$setting => null]);
+        config([$setting => $value]);
+
+        $this->artisan('cloud-domains:sync')->assertFailed();
+        $this->artisan('cloud-domains:status')->expectsOutputToContain('Missing')->assertFailed();
 
         try {
             $this->team()->addCustomDomain('portal.example.com');
@@ -219,13 +259,91 @@ final class DomainTest extends TestCase
         }
     }
 
+    #[Test]
+    #[DataProvider('settings')]
+    public function jobs_change_nothing_when_configuration_is_missing(string $setting, ?string $value): void
+    {
+        $lifecycle = $this->app->make(DomainLifecycle::class);
+        $provisioning = $this->team()->addCustomDomain('new.example.com');
+        $pending = $this->team()->addCustomDomain('pending.example.com');
+        $pending->update(['state' => DomainState::PendingDns, 'cloud_id' => 'domain-1']);
+        $before = DB::table('cloud_domains')->orderBy('id')->get();
+
+        Http::fake();
+        config([$setting => $value]);
+
+        foreach ([
+            fn () => $lifecycle->process($provisioning),
+            fn () => $lifecycle->refresh($pending),
+            fn () => $lifecycle->poll(),
+        ] as $job) {
+            try {
+                $job();
+                $this->fail('The job ran.');
+            } catch (MissingConfiguration) {
+                $this->assertEquals($before, DB::table('cloud_domains')->orderBy('id')->get());
+            }
+        }
+
+        Http::assertNothingSent();
+    }
+
     /**
-     * @return iterable<string, array{string}>
+     * @return iterable<string, array{string, string|null}>
      */
     public static function settings(): iterable
     {
-        yield 'token' => ['cloud-domains.token'];
-        yield 'environment' => ['cloud-domains.environment'];
+        foreach (['token', 'environment'] as $setting) {
+            yield $setting => ["cloud-domains.{$setting}", null];
+            yield "blank {$setting}" => ["cloud-domains.{$setting}", " \t "];
+        }
+    }
+
+    #[Test]
+    public function a_list_that_exceeds_the_page_limit_needs_operator_attention(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $domain->update(['state' => DomainState::Active, 'cloud_id' => 'domain-1']);
+        Http::fake(['*' => Http::response(['data' => [], 'links' => ['next' => 'more']])]);
+
+        $this->app->make(DomainLifecycle::class)->poll();
+
+        Http::assertSentCount(100);
+        $this->assertTrue($domain->refresh()->isActive());
+        $this->assertSame(OperatorError::PaginationLimitExceeded, $domain->operator_error);
+        $this->artisan('cloud-domains:status')->expectsOutputToContain('100 pages')->assertFailed();
+    }
+
+    #[Test]
+    public function a_partial_list_cannot_confirm_removal(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $domain->update(['state' => DomainState::Removing, 'cloud_id' => 'domain-1']);
+        Http::fake([
+            '*/domains/domain-1' => Http::response(status: 404),
+            '*' => Http::response(['data' => [], 'links' => ['next' => 'more']]),
+        ]);
+
+        $this->app->make(DomainLifecycle::class)->process($domain);
+
+        Http::assertSent(fn (Request $request) => $request->method() === 'DELETE');
+        Http::assertSentCount(101);
+        $this->assertSame(DomainState::Removing, $domain->refresh()->state);
+        $this->assertSame(OperatorError::PaginationLimitExceeded, $domain->operator_error);
+        $this->expectException(HostnameUnavailable::class);
+        $this->team()->addCustomDomain($domain->hostname);
+    }
+
+    #[Test]
+    public function a_list_can_end_on_page_100(): void
+    {
+        Http::fake([
+            '*page=100' => Http::response(['data' => []]),
+            '*' => Http::response(['data' => [], 'links' => ['next' => 'more']]),
+        ]);
+
+        $this->assertTrue($this->app->make(CloudClient::class)->list('env-1')->ok());
+        Http::assertSentCount(100);
     }
 
     #[Test]

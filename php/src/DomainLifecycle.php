@@ -18,6 +18,7 @@ use Xavizera\CloudDomains\Events\DomainActivated;
 use Xavizera\CloudDomains\Events\DomainDeactivated;
 use Xavizera\CloudDomains\Events\DomainNeedsAttention;
 use Xavizera\CloudDomains\Events\DomainRemoved;
+use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 use Xavizera\CloudDomains\Jobs\PollDomains;
 use Xavizera\CloudDomains\Jobs\ProcessDomain;
 use Xavizera\CloudDomains\Jobs\RefreshDomain;
@@ -121,6 +122,8 @@ class DomainLifecycle
      */
     public function process(Domain $domain): void
     {
+        $this->ensureConfigured();
+
         match ($domain->state) {
             DomainState::Provisioning => $this->provision($domain),
             DomainState::Removing => $this->cleanUp($domain),
@@ -133,6 +136,8 @@ class DomainLifecycle
      */
     public function refresh(Domain $domain): void
     {
+        $this->ensureConfigured();
+
         if ($domain->cloud_id === null
             || ! in_array($domain->state, [DomainState::PendingDns, DomainState::PendingTls], true)
             || $this->environmentChanged($domain)) {
@@ -153,6 +158,8 @@ class DomainLifecycle
      */
     public function poll(): void
     {
+        $this->ensureConfigured();
+
         $domains = $this->due(DomainState::polled())
             ->whereNotNull('cloud_id')
             ->get()
@@ -451,7 +458,7 @@ class DomainLifecycle
             $this->update($domain, $changes + [
                 'reason' => $ready ? null : DomainReason::NotReady,
                 'next_check_at' => $this->after(self::ACTIVE_INTERVAL),
-            ], $ready || $domain->reason !== null ? null : DomainNeedsAttention::class);
+            ], $ready ? null : DomainNeedsAttention::class);
 
             return;
         }
@@ -497,6 +504,17 @@ class DomainLifecycle
         ]);
     }
 
+    private function ensureConfigured(): void
+    {
+        if (blank($this->config->get('cloud-domains.environment'))) {
+            throw MissingConfiguration::environment();
+        }
+
+        if (blank($this->config->get('cloud-domains.token'))) {
+            throw MissingConfiguration::token();
+        }
+    }
+
     private function environmentChanged(Domain $domain): bool
     {
         if ($domain->environment_id === $this->environment()) {
@@ -539,9 +557,16 @@ class DomainLifecycle
     private function update(Domain $domain, array $changes, string|array|null $events = null): bool
     {
         return $this->locked($domain, function (Domain $current) use ($domain, $changes, $events) {
+            $wasNotReady = $current->reason === DomainReason::NotReady;
+
             $current->fill($changes)->save();
 
             $domain->setRawAttributes($current->getAttributes(), true);
+
+            // This loss of readiness was already reported.
+            if ($wasNotReady && $current->reason === DomainReason::NotReady) {
+                return;
+            }
 
             foreach ((array) $events as $event) {
                 $this->events->dispatch(new $event($current));

@@ -11,8 +11,11 @@ use PHPUnit\Framework\Attributes\Test;
 use Throwable;
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
+use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Events\DomainActivated;
+use Xavizera\CloudDomains\Events\DomainDeactivated;
+use Xavizera\CloudDomains\Events\DomainNeedsAttention;
 use Xavizera\CloudDomains\Exceptions\HostnameUnavailable;
 
 final class ConcurrencyTest extends TestCase
@@ -66,6 +69,47 @@ final class ConcurrencyTest extends TestCase
 
         $this->assertSame(DomainState::Removing, $domain->refresh()->state);
         Event::assertNotDispatched(DomainActivated::class);
+    }
+
+    #[Test]
+    public function an_old_poll_does_not_report_the_same_loss_of_readiness_twice(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $domain->update(['state' => DomainState::Active, 'cloud_id' => self::fixture('cloud/domain-verified.json')['data']['id']]);
+
+        Event::fake([DomainNeedsAttention::class]);
+        Http::fake(function () use ($domain) {
+            $domain->update(['reason' => DomainReason::NotReady]);
+
+            return Http::response(self::fixture('cloud/list-origin-lost.json'));
+        });
+
+        $this->lifecycle()->poll();
+
+        Event::assertNotDispatched(DomainNeedsAttention::class);
+    }
+
+    #[Test]
+    public function a_readiness_change_does_not_hide_a_confirmed_deletion(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $domain->update(['state' => DomainState::Active, 'cloud_id' => 'domain-1']);
+        Event::fake([DomainDeactivated::class, DomainNeedsAttention::class]);
+        Http::fake([
+            '*/domains/domain-1' => function () use ($domain) {
+                $domain->update(['reason' => DomainReason::NotReady]);
+
+                return Http::response(status: 404);
+            },
+            '*' => Http::response(['data' => []]),
+        ]);
+
+        $this->lifecycle()->poll();
+
+        $this->assertSame(DomainState::NeedsAttention, $domain->refresh()->state);
+        $this->assertSame(DomainReason::SetupFailed, $domain->reason);
+        Event::assertDispatchedTimes(DomainDeactivated::class, 1);
+        Event::assertDispatchedTimes(DomainNeedsAttention::class, 1);
     }
 
     #[Test]

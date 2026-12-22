@@ -49,8 +49,11 @@ func (s *statusCommand) Run(ctx context.Context, c *console.Console) error {
 
 	problems := model.Query[Domain]().WhereNotNull("operator_error")
 	total, err := problems.Count(ctx)
-	if err != nil || total == 0 {
+	if err != nil {
 		return err
+	}
+	if total == 0 {
+		return s.domains.configured()
 	}
 	domains, err := problems.Oldest().Limit(50).Get(ctx)
 	if err != nil {
@@ -81,6 +84,8 @@ func explain(problem OperatorError) string {
 		return "This domain belongs to another environment than LARAVEL_CLOUD_ENVIRONMENT_ID."
 	case OperatorErrorRequestRejected:
 		return "Laravel Cloud rejected the request. Update this package, or report the problem."
+	case OperatorErrorPaginationLimitExceeded:
+		return "The domain list exceeds 100 pages. Check the number of domains in this environment or report the problem."
 	case OperatorErrorCreateUnconfirmed:
 		return "Laravel Cloud has this domain, but it may not be ours. If nothing else uses it, delete it there."
 	default:

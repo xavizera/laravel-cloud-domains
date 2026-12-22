@@ -17,8 +17,10 @@ final class StatusCommand extends Command
 
     public function handle(): int
     {
-        $this->components->twoColumnDetail('API token', filled(config('cloud-domains.token')) ? 'Set' : '<fg=red>Missing</>');
-        $this->components->twoColumnDetail('Environment', config('cloud-domains.environment') ?: '<fg=red>Missing</>');
+        $hasToken = filled(config('cloud-domains.token'));
+        $environment = config('cloud-domains.environment');
+        $this->components->twoColumnDetail('API token', $hasToken ? 'Set' : '<fg=red>Missing</>');
+        $this->components->twoColumnDetail('Environment', filled($environment) ? $environment : '<fg=red>Missing</>');
 
         $counts = Domain::query()->toBase()->selectRaw('state, count(*) as total')->groupBy('state')->pluck('total', 'state');
 
@@ -30,7 +32,7 @@ final class StatusCommand extends Command
         $total = $problems->count();
 
         if ($total === 0) {
-            return self::SUCCESS;
+            return $hasToken && filled($environment) ? self::SUCCESS : self::FAILURE;
         }
 
         $this->newLine();
@@ -50,6 +52,7 @@ final class StatusCommand extends Command
             OperatorError::EnvironmentUnavailable => 'The token can\'t reach the environment.',
             OperatorError::EnvironmentMismatch => 'This domain belongs to another environment than LARAVEL_CLOUD_ENVIRONMENT_ID.',
             OperatorError::RequestRejected => 'Laravel Cloud rejected the request. Update this package, or report the problem.',
+            OperatorError::PaginationLimitExceeded => 'The domain list exceeds 100 pages. Check the number of domains in this environment or report the problem.',
             OperatorError::CreateUnconfirmed => 'Laravel Cloud has this domain, but it may not be ours. If nothing else uses it, delete it there.',
             null => '',
         };

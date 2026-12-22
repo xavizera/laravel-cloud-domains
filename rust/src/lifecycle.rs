@@ -534,7 +534,7 @@ impl CloudDomains {
             // Losing readiness doesn't change who holds the hostname, so an active domain keeps
             // resolving.
             let reason = (state != State::Active).then_some(Reason::NotReady);
-            let announce = if reason.is_some() && domain.reason.is_none() {
+            let announce = if reason.is_some() {
                 Announce::NeedsAttention
             } else {
                 Announce::Nothing
@@ -584,8 +584,10 @@ impl CloudDomains {
     }
 
     async fn postpone(&self, domain: &mut Domain, outcome: &Outcome) -> laravel::Result<()> {
-        if outcome.action == Action::Operator {
-            return self.stop(domain, operator_error(outcome)).await;
+        match outcome.action {
+            Action::PaginationLimit => return self.stop(domain, OperatorError::PaginationLimitExceeded).await,
+            Action::Operator => return self.stop(domain, operator_error(outcome)).await,
+            _ => {}
         }
 
         let wait = PENDING_INTERVAL.max(outcome.retry_after.unwrap_or_default());
@@ -624,8 +626,13 @@ impl CloudDomains {
             let Some(mut current) = lock_unchanged(read).await? else {
                 return Ok(None);
             };
+            let was_not_ready = current.reason == Some(Reason::NotReady);
             change(current.update()).await?;
-            announce.dispatch(&current).await?;
+
+            // Report a loss of readiness only once.
+            if !was_not_ready || current.reason != Some(Reason::NotReady) {
+                announce.dispatch(&current).await?;
+            }
 
             Ok(Some(current))
         })
@@ -672,7 +679,7 @@ impl CloudDomains {
     }
 
     fn configured(&self) -> Result<(), NotConfigured> {
-        if self.config.token.is_empty() || self.config.environment.is_empty() {
+        if self.config.token.trim().is_empty() || self.config.environment.trim().is_empty() {
             return Err(NotConfigured);
         }
 

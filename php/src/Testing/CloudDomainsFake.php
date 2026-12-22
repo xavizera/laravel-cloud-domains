@@ -29,7 +29,9 @@ final class CloudDomainsFake
 
         $config = $app->make('config');
         $config->set('cloud-domains.token', 'fake');
-        $config->set('cloud-domains.environment', $config->get('cloud-domains.environment') ?? 'fake');
+        if (blank($config->get('cloud-domains.environment'))) {
+            $config->set('cloud-domains.environment', 'fake');
+        }
 
         return $fake;
     }

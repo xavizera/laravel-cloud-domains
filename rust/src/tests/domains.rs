@@ -306,27 +306,80 @@ async fn the_sync_runs_every_minute(app: Application) {
 #[laravel::test]
 async fn missing_settings_are_reported() -> laravel::Result<()> {
     for setting in ["LARAVEL_CLOUD_API_TOKEN", "LARAVEL_CLOUD_ENVIRONMENT_ID"] {
-        let app = configure().refresh_database().with_env(setting, "").create();
+        for value in ["", " \t "] {
+            let app = configure().refresh_database().with_env(setting, value).create();
 
-        app.scope(async || {
-            app.command("cloud-domains:sync")
-                .await
-                .assert_failed()
-                .assert_error_output_contains("LARAVEL_CLOUD_API_TOKEN");
-            app.command("cloud-domains:status")
-                .await
-                .assert_successful()
-                .assert_output_contains("Missing");
+            app.scope(async || {
+                app.command("cloud-domains:sync")
+                    .await
+                    .assert_failed()
+                    .assert_error_output_contains("LARAVEL_CLOUD_API_TOKEN");
+                app.command("cloud-domains:status")
+                    .await
+                    .assert_failed()
+                    .assert_output_contains("Missing");
 
-            let error = add(&new_team().await?).await.expect_err("a missing setting");
-            assert!(error.is::<NotConfigured>(), "{error:?}");
-            app.assert_database_empty("cloud_domains").await;
-            app.assert_database_empty("jobs").await;
+                let error = add(&new_team().await?).await.expect_err("a missing setting");
+                assert!(error.is::<NotConfigured>(), "{error:?}");
+                app.assert_database_empty("cloud_domains").await;
+                app.assert_database_empty("jobs").await;
 
-            Ok::<_, laravel::Error>(())
-        })
-        .await?;
+                Ok::<_, laravel::Error>(())
+            })
+            .await?;
+        }
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_list_that_exceeds_the_page_limit_needs_operator_attention(app: Application) -> laravel::Result<()> {
+    let mut domain = add(&new_team().await?).await?;
+    update!(domain {
+        state: State::Active,
+        cloud_id: "domain-1".to_owned()
+    })
+    .await?;
+    let http = client::fake().with("*", json!({ "data": [], "links": { "next": "more" } }));
+
+    CloudDomains::resolve().await?.poll().await?;
+
+    http.assert_sent_count(100);
+    domain.refresh().await?;
+    assert!(domain.is_active());
+    assert_eq!(domain.operator_error, Some(OperatorError::PaginationLimitExceeded));
+    app.command("cloud-domains:status")
+        .await
+        .assert_failed()
+        .assert_output_contains("100 pages");
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_partial_list_cannot_confirm_removal(_app: Application) -> laravel::Result<()> {
+    let mut domain = add(&new_team().await?).await?;
+    update!(domain {
+        state: State::Removing,
+        cloud_id: "domain-1".to_owned()
+    })
+    .await?;
+    let http = client::fake()
+        .with("*/domains/domain-1", 404)
+        .with("*", json!({ "data": [], "links": { "next": "more" } }));
+
+    CloudDomains::resolve().await?.process(&mut domain).await?;
+
+    http.assert_sent(|request| request.method() == laravel::http::Method::DELETE);
+    http.assert_sent_count(101);
+    domain.refresh().await?;
+    assert_eq!(domain.state, State::Removing);
+    assert_eq!(domain.operator_error, Some(OperatorError::PaginationLimitExceeded));
+    assert_eq!(
+        hostname_error(add(&new_team().await?).await),
+        Some(HostnameError::Unavailable)
+    );
 
     Ok(())
 }

@@ -54,11 +54,12 @@ type OperatorError string
 
 // The problems that cloud-domains:status explains.
 const (
-	OperatorErrorUnauthorized           OperatorError = "unauthorized"
-	OperatorErrorEnvironmentUnavailable OperatorError = "environment_unavailable"
-	OperatorErrorEnvironmentMismatch    OperatorError = "environment_mismatch"
-	OperatorErrorRequestRejected        OperatorError = "request_rejected"
-	OperatorErrorCreateUnconfirmed      OperatorError = "create_unconfirmed"
+	OperatorErrorUnauthorized            OperatorError = "unauthorized"
+	OperatorErrorEnvironmentUnavailable  OperatorError = "environment_unavailable"
+	OperatorErrorEnvironmentMismatch     OperatorError = "environment_mismatch"
+	OperatorErrorRequestRejected         OperatorError = "request_rejected"
+	OperatorErrorPaginationLimitExceeded OperatorError = "pagination_limit_exceeded"
+	OperatorErrorCreateUnconfirmed       OperatorError = "create_unconfirmed"
 )
 
 // Owner is a model that owns domains. List every owner in laravel.Options.Morphs.
@@ -106,6 +107,8 @@ func (Domain) TableName() string { return "cloud_domains" }
 
 // IsActive reports whether the domain may serve its owner.
 func (d *Domain) IsActive() bool { return d.State == StateActive }
+
+func (d *Domain) notReady() bool { return d.Reason != nil && *d.Reason == ReasonNotReady }
 
 func (d *Domain) pending() bool { return d.State == StatePendingDNS || d.State == StatePendingTLS }
 

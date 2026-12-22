@@ -11,5 +11,6 @@ enum OperatorError: string
     case EnvironmentUnavailable = 'environment_unavailable';
     case EnvironmentMismatch = 'environment_mismatch';
     case RequestRejected = 'request_rejected';
+    case PaginationLimitExceeded = 'pagination_limit_exceeded';
     case CreateUnconfirmed = 'create_unconfirmed';
 }

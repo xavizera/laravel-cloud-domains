@@ -271,16 +271,59 @@ func TestTheSyncRunsEveryMinuteAndNeedsConfiguration(t *testing.T) {
 		AssertOutputContains("cloud-domains:sync").
 		AssertOutputContains("* * * * *")
 
-	for _, setting := range []string{"LARAVEL_CLOUD_API_TOKEN", "LARAVEL_CLOUD_ENVIRONMENT_ID"} {
-		client := newApp(t, laraveltest.Env(map[string]string{setting: ""}))
+	for setting, configure := range map[string]func(*clouddomains.Config){
+		"missing token":       func(c *clouddomains.Config) { c.Token = "" },
+		"blank token":         func(c *clouddomains.Config) { c.Token = " \t " },
+		"missing environment": func(c *clouddomains.Config) { c.Environment = "" },
+		"blank environment":   func(c *clouddomains.Config) { c.Environment = " \t " },
+	} {
+		client := laraveltest.New(t, options(configure), environment, laraveltest.RefreshDatabase, laraveltest.Queue("database"))
 		team := newTeam(t, client)
 
 		client.Command("cloud-domains:sync").AssertFailed().AssertErrorOutputContains("LARAVEL_CLOUD_API_TOKEN")
+		client.Command("cloud-domains:status").AssertFailed().AssertOutputContains("Missing")
 
 		if _, err := clouddomains.Add(client.Context(), team, "portal.example.com"); !errors.Is(err, clouddomains.ErrNotConfigured) {
-			t.Fatalf("got %v without %s", err, setting)
+			t.Fatalf("%s: got %v", setting, err)
 		}
 		client.AssertDatabaseEmpty("cloud_domains").AssertDatabaseEmpty("jobs")
+	}
+}
+
+func TestAListThatExceedsThePageLimitNeedsOperatorAttention(t *testing.T) {
+	client := newApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	must(t, model.Update(ctx, domain, db.Values{"state": clouddomains.StateActive, "cloud_id": "domain-1"}))
+	fake := httpclienttest.New(client).Respond("*", httpclienttest.JSON(map[string]any{"data": []any{}, "links": map[string]any{"next": "more"}}))
+
+	must(t, clouddomains.Poll(ctx))
+
+	fake.AssertSentCount(100)
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateActive)
+	equal(t, "operator error", deref(domain.OperatorError), clouddomains.OperatorErrorPaginationLimitExceeded)
+	client.Command("cloud-domains:status").AssertFailed().AssertOutputContains("100 pages")
+}
+
+func TestAPartialListCannotConfirmRemoval(t *testing.T) {
+	client := newApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	must(t, model.Update(ctx, domain, db.Values{"state": clouddomains.StateRemoving, "cloud_id": "domain-1"}))
+	fake := httpclienttest.New(client)
+	fake.Respond("*/domains/domain-1", httpclienttest.Status(404))
+	fake.Respond("*", httpclienttest.JSON(map[string]any{"data": []any{}, "links": map[string]any{"next": "more"}}))
+
+	must(t, clouddomains.Process(ctx, domain))
+
+	fake.AssertSent(func(req *httpclienttest.Request) bool { return req.Method == "DELETE" })
+	fake.AssertSentCount(101)
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateRemoving)
+	equal(t, "operator error", deref(domain.OperatorError), clouddomains.OperatorErrorPaginationLimitExceeded)
+	if _, err := clouddomains.Add(ctx, newTeam(t, client), domain.Hostname); !errors.Is(err, clouddomains.ErrHostnameUnavailable) {
+		t.Fatalf("got %v for a hostname still being removed", err)
 	}
 }
 
