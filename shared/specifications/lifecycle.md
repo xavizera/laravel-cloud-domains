@@ -24,7 +24,15 @@ A claim may also have a `reason` that the customer can act on:
 | `setup_failed` | Cloud stopped trying to connect the domain |
 | `not_ready` | An active domain is no longer fully verified, or is missing from Cloud |
 
-Problems only the operator can fix, such as an invalid token, are kept separately as `operator_error` and are never shown to customers.
+Problems only the operator can fix, such as an invalid token, are kept separately as `operator_error` and are never shown to customers:
+
+| Operator error | Meaning |
+| --- | --- |
+| `unauthorized` | Cloud answered 401 or 403 |
+| `environment_unavailable` | The token cannot reach the environment (404) |
+| `environment_mismatch` | The claim belongs to another environment than the configured one |
+| `request_rejected` | Cloud rejected the request for any other reason |
+| `create_unconfirmed` | Cloud has the hostname, but we cannot tell whether we created it |
 
 ## Claiming
 
