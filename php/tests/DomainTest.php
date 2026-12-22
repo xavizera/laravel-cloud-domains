@@ -13,6 +13,7 @@ use PHPUnit\Framework\Attributes\Test;
 use Xavizera\CloudDomains\Cloud\Action;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\CloudDomains;
+use Xavizera\CloudDomains\DomainLifecycle;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Enums\OperatorError;
@@ -271,6 +272,17 @@ final class DomainTest extends TestCase
         $this->work();
 
         $this->assertSame(['A'], array_column($domain->refresh()->dnsRecords(), 'type'));
+    }
+
+    #[Test]
+    public function a_new_domain_is_due_again_at_the_next_sync(): void
+    {
+        $this->travelTo('2026-01-01 00:00:20');
+
+        $domain = CloudDomains::fake()->provision($this->team()->addCustomDomain('portal.example.com'));
+        $this->app->make(DomainLifecycle::class)->poll();
+
+        $this->assertSame('00:01:00', $domain->refresh()->next_check_at?->toTimeString());
     }
 
     private function assertUnavailable(callable $callback): void

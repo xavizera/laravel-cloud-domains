@@ -93,7 +93,9 @@ Return a domain only when a claim is `active`, its `hostname` equals the normali
 
 | Work | Interval |
 | --- | --- |
-| `provisioning`, `pending_dns`, `pending_tls`, `removing` | 5 minutes |
+| `pending_dns`, `pending_tls`, in the first 15 minutes after the attempt's create was sent | The next sync, so about 1 minute |
+| `pending_dns`, `pending_tls`, after that | 5 minutes |
+| `provisioning`, `removing`, or after a failed request | 5 minutes |
 | `active` | 24 hours |
 | `needs_attention` | Only when asked |
 | After an operator error | 60 minutes |

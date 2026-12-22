@@ -105,7 +105,7 @@ The package doesn't know who may manage a team's domains, so authorize the user 
 @endforeach
 ```
 
-`dnsRecords()` returns the records that Laravel Cloud asks for, usually one A record. It's empty for a few seconds after you add a domain, while a job creates it there. The package checks every five minutes. Call `$domain->verify()` to check sooner, for example from a button.
+`dnsRecords()` returns the records that Laravel Cloud asks for, usually one A record. It's empty for a few seconds after you add a domain, while a job creates it there. The package checks every minute for the first 15 minutes, then every five minutes. Call `$domain->verify()` to check sooner, for example from a button.
 
 ### Know who owns a domain
 

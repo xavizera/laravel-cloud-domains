@@ -34,6 +34,8 @@ class DomainLifecycle
 {
     private const PENDING_INTERVAL = 5 * 60;
 
+    private const FAST_WINDOW = 15 * 60;
+
     private const ACTIVE_INTERVAL = 24 * 60 * 60;
 
     private const OPERATOR_INTERVAL = 60 * 60;
@@ -436,12 +438,23 @@ class DomainLifecycle
         $this->update($domain, $changes + ['state' => $state, 'reason' => $reason] + match ($state) {
             DomainState::Active => ['activated_at' => now(), 'next_check_at' => $this->after(self::ACTIVE_INTERVAL)],
             DomainState::NeedsAttention => ['next_check_at' => null],
-            default => ['next_check_at' => $this->after(self::PENDING_INTERVAL)],
+            default => ['next_check_at' => $this->nextPendingCheck($domain)],
         }, match ($state) {
             DomainState::Active => DomainActivated::class,
             DomainState::NeedsAttention => DomainNeedsAttention::class,
             default => null,
         });
+    }
+
+    /**
+     * Check a new setup at every sync, because most customers publish their records right away.
+     */
+    private function nextPendingCheck(Domain $domain): Carbon
+    {
+        $new = $domain->create_sent_at?->copy()->addSeconds(self::FAST_WINDOW)->isFuture() ?? false;
+
+        // The sync runs at the start of a minute, so a full minute from now would miss the next one.
+        return $new ? Carbon::now()->addMinute()->startOfMinute() : $this->after(self::PENDING_INTERVAL);
     }
 
     private function postpone(Domain $domain, Result $result): void
