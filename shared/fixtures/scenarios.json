@@ -1622,6 +1622,188 @@
       ]
     },
     {
+      "name": "a delete that finds nothing is repeated while the domain is still listed",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {},
+            "events": [],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "cloud": {
+            "delete": [
+              404
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "removing",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {},
+            "events": [],
+            "requests": [
+              "delete",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "cloud": {
+            "delete": [
+              204
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {},
+            "events": [
+              "DomainRemoved"
+            ],
+            "requests": [
+              "delete"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a hostname refused after an uncertain create leaves nothing to clean up",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "timeout"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {},
+            "events": [],
+            "requests": [
+              "create"
+            ]
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "cloud": {
+            "create": [
+              "error-hostname"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {},
+            "events": [],
+            "requests": [
+              "create"
+            ],
+            "keys": 1
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": null
+            },
+            "resolves_to": {},
+            "events": [
+              "DomainRemoved"
+            ],
+            "requests": []
+          }
+        }
+      ]
+    },
+    {
       "name": "losing access is not mistaken for a deleted domain",
       "steps": [
         {
