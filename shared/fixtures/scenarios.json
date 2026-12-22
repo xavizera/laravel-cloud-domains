@@ -1410,6 +1410,265 @@
       ]
     },
     {
+      "name": "a domain that looks deleted is flagged only once Cloud confirms it",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-without-claim"
+            ],
+            "get": [
+              503
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": [
+              "list",
+              "get"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-without-claim"
+            ],
+            "get": [
+              404
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": "not_ready",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "list",
+              "get"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a provider outage does not clear a confirmed problem",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-origin-lost"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": "not_ready",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              503
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": "not_ready",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": [
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1440
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": [
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "removing disables at once and frees the hostname after cleanup",
       "steps": [
         {

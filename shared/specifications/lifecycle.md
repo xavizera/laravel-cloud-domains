@@ -53,7 +53,19 @@ Read `hostname_status`, `ssl_status` and `origin_status` in this order:
 
 A domain that is confirmed missing counts as `failed`.
 
-Once active, a claim stays active. If rule 1 stops matching, set `not_ready` and dispatch `DomainNeedsAttention` once. Clear the reason when all three are `verified` again. Losing readiness does not change who holds the hostname, so it keeps resolving.
+### After a claim is active
+
+Once active, a claim stays active until it is removed. What we record depends on what Cloud told us:
+
+| What happened | Examples | Result |
+| --- | --- | --- |
+| Cloud gave no answer about the domain | A timeout, a 429 or 5xx, a refused token, or a domain that is absent from the list but whose own lookup fails | Keep the status and reason we have. Set `operator_error` if the operator has to act. Try again later |
+| Cloud answered that the domain is not ready | Rule 1 no longer matches, including for values we do not know | Set `not_ready` |
+| Cloud confirmed that the domain is gone | Absent from the list, and its own lookup answers 404 | Set `not_ready` |
+
+Dispatch `DomainNeedsAttention` once, when `not_ready` is set. Clear the reason only when all three statuses are `verified` again.
+
+The claim keeps resolving in every case. Losing readiness does not change who holds the hostname, and nobody else can add it until the claim is removed. An application that wants to stop serving such a domain can listen for `DomainNeedsAttention` or check the reason.
 
 ## Retrying a failed setup
 
