@@ -13,6 +13,7 @@ use PHPUnit\Framework\Attributes\Test;
 use Xavizera\CloudDomains\Cloud\Action;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\CloudDomains;
+use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
@@ -68,6 +69,31 @@ final class DomainTest extends TestCase
 
         // Removing twice is harmless.
         $domain->remove();
+    }
+
+    #[Test]
+    public function cleaning_up_failed_setups_keeps_previously_active_domains(): void
+    {
+        $fake = CloudDomains::fake();
+        $team = $this->team();
+        $failed = $fake->fail($team->addCustomDomain('failed.example.com'));
+        $active = $fake->activate($team->addCustomDomain('portal.example.com'));
+        $this->app->make(CloudClient::class)->delete((string) $active->cloud_id);
+
+        $this->travel(1)->day();
+        $this->app->make(DomainLifecycle::class)->poll();
+        $this->assertSame(DomainState::NeedsAttention, $active->refresh()->state);
+
+        $this->travel(8)->days();
+        Domain::query()
+            ->where('state', DomainState::NeedsAttention)
+            ->whereNull('activated_at')
+            ->where('updated_at', '<', now()->subWeek())
+            ->get()
+            ->each->remove();
+
+        $this->assertSame(DomainState::Removing, $failed->refresh()->state);
+        $this->assertSame(DomainState::NeedsAttention, $active->refresh()->state);
     }
 
     #[Test]

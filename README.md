@@ -118,7 +118,7 @@ The package leaves ownership checks to you. The first tenant to add a domain hol
 
 Reserve your own domains in the [configuration](#configuration).
 
-Domains that never connect also stay until someone removes them. You can clean them up on a schedule:
+Failed setups keep the hostname until someone removes them. To clean up only those that never connected, check `activated_at` too. A previously active domain can also need attention.
 
 ```php
 use Xavizera\CloudDomains\Domain;
@@ -126,6 +126,7 @@ use Xavizera\CloudDomains\Enums\DomainState;
 
 Domain::query()
     ->where('state', DomainState::NeedsAttention)
+    ->whereNull('activated_at')
     ->where('updated_at', '<', now()->subWeek())
     ->get()
     ->each->remove();
