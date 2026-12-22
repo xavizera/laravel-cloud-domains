@@ -18,6 +18,7 @@ use Xavizera\CloudDomains\Events\DomainActivated;
 use Xavizera\CloudDomains\Events\DomainDeactivated;
 use Xavizera\CloudDomains\Events\DomainNeedsAttention;
 use Xavizera\CloudDomains\Events\DomainRemoved;
+use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 use Xavizera\CloudDomains\Jobs\PollDomains;
 use Xavizera\CloudDomains\Jobs\ProcessDomain;
 use Xavizera\CloudDomains\Jobs\RefreshDomain;
@@ -121,6 +122,8 @@ class DomainLifecycle
      */
     public function process(Domain $domain): void
     {
+        $this->ensureConfigured();
+
         match ($domain->state) {
             DomainState::Provisioning => $this->provision($domain),
             DomainState::Removing => $this->cleanUp($domain),
@@ -133,6 +136,8 @@ class DomainLifecycle
      */
     public function refresh(Domain $domain): void
     {
+        $this->ensureConfigured();
+
         if ($domain->cloud_id === null
             || ! in_array($domain->state, [DomainState::PendingDns, DomainState::PendingTls], true)
             || $this->environmentChanged($domain)) {
@@ -153,6 +158,8 @@ class DomainLifecycle
      */
     public function poll(): void
     {
+        $this->ensureConfigured();
+
         $domains = $this->due(DomainState::polled())
             ->whereNotNull('cloud_id')
             ->get()
@@ -495,6 +502,17 @@ class DomainLifecycle
             'operator_error' => $result->error,
             'next_check_at' => $this->after(self::OPERATOR_INTERVAL),
         ]);
+    }
+
+    private function ensureConfigured(): void
+    {
+        if (blank($this->config->get('cloud-domains.environment'))) {
+            throw MissingConfiguration::environment();
+        }
+
+        if (blank($this->config->get('cloud-domains.token'))) {
+            throw MissingConfiguration::token();
+        }
     }
 
     private function environmentChanged(Domain $domain): bool

@@ -259,6 +259,35 @@ final class DomainTest extends TestCase
         }
     }
 
+    #[Test]
+    #[DataProvider('settings')]
+    public function jobs_change_nothing_when_configuration_is_missing(string $setting, ?string $value): void
+    {
+        $lifecycle = $this->app->make(DomainLifecycle::class);
+        $provisioning = $this->team()->addCustomDomain('new.example.com');
+        $pending = $this->team()->addCustomDomain('pending.example.com');
+        $pending->update(['state' => DomainState::PendingDns, 'cloud_id' => 'domain-1']);
+        $before = DB::table('cloud_domains')->orderBy('id')->get();
+
+        Http::fake();
+        config([$setting => $value]);
+
+        foreach ([
+            fn () => $lifecycle->process($provisioning),
+            fn () => $lifecycle->refresh($pending),
+            fn () => $lifecycle->poll(),
+        ] as $job) {
+            try {
+                $job();
+                $this->fail('The job ran.');
+            } catch (MissingConfiguration) {
+                $this->assertEquals($before, DB::table('cloud_domains')->orderBy('id')->get());
+            }
+        }
+
+        Http::assertNothingSent();
+    }
+
     /**
      * @return iterable<string, array{string, string|null}>
      */
