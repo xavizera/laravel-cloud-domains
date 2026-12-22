@@ -20,7 +20,7 @@ domain.DNSRecords // What your customer has to publish, once a job has created t
 ## Installation
 
 ```bash
-go get github.com/xavizera/laravel-cloud-domains/go@v0.1.0
+go get github.com/xavizera/laravel-cloud-domains/go@v0.2.0
 ```
 
 The import path ends in `/go`, so name the import. Add the package to `bootstrap/app.go`, and list the models that own domains in `Morphs`:
@@ -48,6 +48,8 @@ Then run `migrate`, which creates the `cloud_domains` table.
 LARAVEL_CLOUD_API_TOKEN=""
 LARAVEL_CLOUD_ENVIRONMENT_ID=
 ```
+
+If the scheduler and the queue worker run as separate processes, or on several servers, also set `CACHE_STORE` to a [store that they share](https://laravel.com/go/docs/cache), such as `database` or `redis`. By default, Laravel Go keeps the cache in each process's own memory. A worker then can't release the locks that the scheduler takes, so checks can run up to 5 minutes late.
 
 The `cloud-domains:status` command shows the problems that you need to fix, such as an expired token, and exits with an error so that you can monitor it.
 
@@ -152,8 +154,6 @@ clouddomains.New(func(config *clouddomains.Config) {
 ```
 
 `Reserved` lists hostnames your customers may not add. The host of `APP_URL` and every `*.laravel.cloud` host are always reserved. `CLOUD_DOMAINS_QUEUE_CONNECTION` and `CLOUD_DOMAINS_QUEUE` choose where the package's jobs go.
-
-If several processes share the work, use a shared cache store such as `database` or `redis`, so that they don't repeat each other's checks.
 
 If each tenant has its own database, pass the package a context that uses your central one.
 
