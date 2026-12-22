@@ -402,16 +402,33 @@ class DomainLifecycle
         if ($result->ok() && $result->domain()) {
             $this->apply($domain, $result->domain());
         } elseif ($result->action === Action::ConfirmMissing) {
-            $this->apply($domain, new CloudDomain((string) $domain->cloud_id, $domain->hostname, 'failed', 'failed', 'failed'), gone: true);
+            $this->markAsGone($domain);
         } else {
             $this->postpone($domain, $result);
         }
     }
 
     /**
-     * Record what Laravel Cloud says about a domain, or that it confirmed that the domain is gone.
+     * Record that Laravel Cloud confirmed that a domain is gone, so it has no statuses.
      */
-    private function apply(Domain $domain, CloudDomain $cloud, bool $gone = false): void
+    private function markAsGone(Domain $domain): void
+    {
+        $this->update($domain, [
+            'state' => DomainState::NeedsAttention,
+            'reason' => DomainReason::SetupFailed,
+            'hostname_status' => null,
+            'ssl_status' => null,
+            'origin_status' => null,
+            'operator_error' => null,
+            'checked_at' => now(),
+            'next_check_at' => null,
+        ], $domain->isActive() ? [DomainDeactivated::class, DomainNeedsAttention::class] : DomainNeedsAttention::class);
+    }
+
+    /**
+     * Record what Laravel Cloud says about a domain.
+     */
+    private function apply(Domain $domain, CloudDomain $cloud): void
     {
         [$state, $reason] = CloudDomain::stateFor($cloud->hostnameStatus, $cloud->sslStatus, $cloud->originStatus);
 
@@ -427,8 +444,8 @@ class DomainLifecycle
             $changes['dns_records'] = $cloud->dnsRecords;
         }
 
-        // Losing readiness doesn't change who holds the hostname, so an active domain keeps resolving until it's gone.
-        if ($domain->isActive() && ! $gone) {
+        // Losing readiness doesn't change who holds the hostname, so an active domain keeps resolving.
+        if ($domain->isActive()) {
             $ready = $state === DomainState::Active;
 
             $this->update($domain, $changes + [
@@ -445,9 +462,7 @@ class DomainLifecycle
             default => ['next_check_at' => $this->nextPendingCheck($domain)],
         }, match ($state) {
             DomainState::Active => DomainActivated::class,
-            DomainState::NeedsAttention => $domain->isActive()
-                ? [DomainDeactivated::class, DomainNeedsAttention::class]
-                : DomainNeedsAttention::class,
+            DomainState::NeedsAttention => DomainNeedsAttention::class,
             default => null,
         });
     }

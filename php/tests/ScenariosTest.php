@@ -198,6 +198,12 @@ final class ScenariosTest extends TestCase
             ] : null, "Claim {$name}. {$message}");
         }
 
+        foreach ($expect['statuses'] ?? [] as $name => $statuses) {
+            $domain = $this->claim($name);
+
+            $this->assertSame($statuses, [$domain->hostname_status, $domain->ssl_status, $domain->origin_status], "Statuses of {$name}. {$message}");
+        }
+
         foreach ($expect['resolves_to'] as $hostname => $owner) {
             $domain = CloudDomains::resolve($hostname);
 

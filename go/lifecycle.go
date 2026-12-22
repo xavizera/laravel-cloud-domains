@@ -155,7 +155,7 @@ func (c *CloudDomains) refresh(ctx context.Context, domain *Domain) error {
 
 	result := c.cloud.Verify(ctx, *domain.CloudID)
 	if found := result.Domain(); found != nil {
-		return c.apply(ctx, domain, *found, false)
+		return c.apply(ctx, domain, *found)
 	}
 	if result.Action == cloud.Operator {
 		return c.stop(ctx, domain, operatorError(result))
@@ -195,7 +195,7 @@ func (c *CloudDomains) poll(ctx context.Context) error {
 		if list.Action != cloud.OK {
 			err = c.postpone(ctx, domain, list)
 		} else if found := list.FindByID(*domain.CloudID); found != nil {
-			err = c.apply(ctx, domain, *found, false)
+			err = c.apply(ctx, domain, *found)
 		} else {
 			err = c.confirmMissing(ctx, domain)
 		}
@@ -415,20 +415,38 @@ func (c *CloudDomains) deleteFromCloud(ctx context.Context, domain *Domain) (boo
 func (c *CloudDomains) confirmMissing(ctx context.Context, domain *Domain) error {
 	result := c.cloud.Get(ctx, *domain.CloudID)
 	if found := result.Domain(); found != nil {
-		return c.apply(ctx, domain, *found, false)
+		return c.apply(ctx, domain, *found)
 	}
 	if result.Action == cloud.ConfirmMissing {
-		return c.apply(ctx, domain, cloud.Domain{
-			ID: *domain.CloudID, HostnameStatus: new("failed"), SSLStatus: new("failed"), OriginStatus: new("failed"),
-		}, true)
+		return c.markAsGone(ctx, domain)
 	}
 
 	return c.postpone(ctx, domain, result)
 }
 
-// apply records what Laravel Cloud says about a domain, or that it confirmed
-// that the domain is gone.
-func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Domain, gone bool) error {
+// markAsGone records that Laravel Cloud confirmed that a domain is gone, so it
+// has no statuses.
+func (c *CloudDomains) markAsGone(ctx context.Context, domain *Domain) error {
+	var stopped newEvent
+	if domain.IsActive() {
+		stopped = deactivated
+	}
+	_, err := c.update(ctx, domain, db.Values{
+		"state":           StateNeedsAttention,
+		"reason":          ReasonSetupFailed,
+		"hostname_status": nil,
+		"ssl_status":      nil,
+		"origin_status":   nil,
+		"operator_error":  nil,
+		"checked_at":      date.Now(ctx),
+		"next_check_at":   nil,
+	}, stopped, needsAttention)
+
+	return err
+}
+
+// apply records what Laravel Cloud says about a domain.
+func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Domain) error {
 	now := date.Now(ctx)
 	state, reason := stateFor(found.HostnameStatus, found.SSLStatus, found.OriginStatus)
 
@@ -445,9 +463,9 @@ func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Do
 
 	var announce newEvent
 
-	if domain.IsActive() && !gone {
+	if domain.IsActive() {
 		// Losing readiness doesn't change who holds the hostname, so an active
-		// domain keeps resolving until it's gone.
+		// domain keeps resolving.
 		changes["reason"] = nil
 		changes["next_check_at"] = now.Add(activeInterval)
 		if state != StateActive {
@@ -470,11 +488,6 @@ func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Do
 		announce = activated
 	case StateNeedsAttention:
 		changes["next_check_at"] = nil
-		if domain.IsActive() {
-			_, err := c.update(ctx, domain, changes, deactivated, needsAttention)
-
-			return err
-		}
 		announce = needsAttention
 	default:
 		changes["next_check_at"] = nextPendingCheck(domain, now)

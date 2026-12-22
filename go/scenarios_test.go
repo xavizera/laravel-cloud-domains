@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +39,7 @@ type step struct {
 	Travel      int
 	Expect      *struct {
 		Claims     map[string]*claim
+		Statuses   map[string][3]*string
 		ResolvesTo map[string]*string `json:"resolves_to"`
 		Events     []string
 		Requests   []string
@@ -217,6 +219,15 @@ func (s *scenario) expect(next step) {
 		}
 	}
 
+	for name, statuses := range want.Statuses {
+		domain, err := model.Find[clouddomains.Domain](ctx, s.claims[name])
+		must(s.T, err)
+		got := [3]*string{domain.HostnameStatus, domain.SSLStatus, domain.OriginStatus}
+		if !reflect.DeepEqual(got, statuses) {
+			s.Errorf("claim %s: got statuses %v, want %v", name, texts(got), texts(statuses))
+		}
+	}
+
 	for hostname, owner := range want.ResolvesTo {
 		got := ""
 		if domain := resolve(s.T, s.client, hostname); domain != nil {
@@ -235,6 +246,18 @@ func (s *scenario) expect(next step) {
 		equal(s.T, "idempotency keys", len(s.keys), *want.Keys)
 	}
 	s.events, s.requests = nil, nil
+}
+
+// texts shows the statuses of a claim, with "null" for those that aren't set.
+func texts(statuses [3]*string) (shown [3]string) {
+	for i, status := range statuses {
+		shown[i] = "null"
+		if status != nil {
+			shown[i] = *status
+		}
+	}
+
+	return shown
 }
 
 func ownerID(t *testing.T, owner string) int64 {

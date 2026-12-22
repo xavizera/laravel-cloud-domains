@@ -51,7 +51,7 @@ Read `hostname_status`, `ssl_status` and `origin_status` in this order:
 3. Hostname and origin are `verified`: `pending_tls`.
 4. Anything else, including values we do not know: `pending_dns`.
 
-A domain that is confirmed missing counts as `failed`.
+A domain that is confirmed gone has no statuses: set all three to null, and move the claim to `needs_attention` with `setup_failed`. Never store a status that Cloud didn't return.
 
 ### After a claim is active
 

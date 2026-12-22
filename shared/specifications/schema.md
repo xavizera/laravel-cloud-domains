@@ -13,7 +13,7 @@
 | `attempt` | integer | Starts at 1. Part of the idempotency key |
 | `create_sent_at` | timestamp, nullable | Set before the first create request of an attempt |
 | `create_refused_at` | timestamp, nullable | When Cloud first refused the hostname. Limits `retry_limited` |
-| `hostname_status`, `ssl_status`, `origin_status` | string, nullable | As Cloud returned them |
+| `hostname_status`, `ssl_status`, `origin_status` | string, nullable | As Cloud returned them. Null before the first answer, and once Cloud confirms that the domain is gone |
 | `dns_records` | JSON, nullable | Normalized list |
 | `activated_at`, `checked_at` | timestamp, nullable | |
 | `next_check_at` | timestamp, nullable | Indexed |

@@ -235,7 +235,7 @@ impl CloudDomains {
 
         let outcome = self.cloud.verify(&cloud_id).await;
         if let Some(found) = outcome.domain() {
-            return self.apply(domain, found, false).await;
+            return self.apply(domain, found).await;
         }
         if outcome.action == Action::Operator {
             return self.stop(domain, operator_error(&outcome)).await;
@@ -267,7 +267,7 @@ impl CloudDomains {
             if list.action != Action::Ok {
                 self.postpone(domain, &list).await?;
             } else if let Some(found) = list.find_by_id(&cloud_id) {
-                self.apply(domain, found, false).await?;
+                self.apply(domain, found).await?;
             } else {
                 self.confirm_missing(domain, &cloud_id).await?;
             }
@@ -489,25 +489,40 @@ impl CloudDomains {
     async fn confirm_missing(&self, domain: &mut Domain, cloud_id: &str) -> laravel::Result<()> {
         let outcome = self.cloud.get(cloud_id).await;
         if let Some(found) = outcome.domain() {
-            return self.apply(domain, found, false).await;
+            return self.apply(domain, found).await;
         }
         if outcome.action == Action::ConfirmMissing {
-            let failed = Some("failed".to_owned());
-            let missing = CloudDomain {
-                hostname_status: failed.clone(),
-                ssl_status: failed.clone(),
-                origin_status: failed,
-                ..CloudDomain::default()
-            };
-
-            return self.apply(domain, &missing, true).await;
+            return self.mark_as_gone(domain).await;
         }
 
         self.postpone(domain, &outcome).await
     }
 
-    /// Records what Laravel Cloud says about a domain, or that it confirmed that the domain is gone.
-    async fn apply(&self, domain: &mut Domain, found: &CloudDomain, gone: bool) -> laravel::Result<()> {
+    /// Records that Laravel Cloud confirmed that a domain is gone, so it has no statuses.
+    async fn mark_as_gone(&self, domain: &mut Domain) -> laravel::Result<()> {
+        let announce = if domain.is_active() {
+            Announce::Gone
+        } else {
+            Announce::NeedsAttention
+        };
+
+        self.update(domain, announce, |row| {
+            row.state(State::NeedsAttention)
+                .reason(Some(Reason::SetupFailed))
+                .hostname_status(None::<String>)
+                .ssl_status(None::<String>)
+                .origin_status(None::<String>)
+                .operator_error(None::<OperatorError>)
+                .checked_at(now())
+                .next_check_at(None::<Timestamp>)
+        })
+        .await?;
+
+        Ok(())
+    }
+
+    /// Records what Laravel Cloud says about a domain.
+    async fn apply(&self, domain: &mut Domain, found: &CloudDomain) -> laravel::Result<()> {
         let now = now();
         let (state, reason) = state_for(
             found.hostname_status.as_deref(),
@@ -515,9 +530,9 @@ impl CloudDomains {
             found.origin_status.as_deref(),
         );
 
-        let (state, reason, activated_at, next_check_at, announce) = if domain.is_active() && !gone {
+        let (state, reason, activated_at, next_check_at, announce) = if domain.is_active() {
             // Losing readiness doesn't change who holds the hostname, so an active domain keeps
-            // resolving until it's gone.
+            // resolving.
             let reason = (state != State::Active).then_some(Reason::NotReady);
             let announce = if reason.is_some() && domain.reason.is_none() {
                 Announce::NeedsAttention
@@ -535,7 +550,6 @@ impl CloudDomains {
         } else {
             let (activated_at, next_check_at, announce) = match state {
                 State::Active => (Some(now), Some(now + ACTIVE_INTERVAL), Announce::Activated),
-                State::NeedsAttention if domain.is_active() => (domain.activated_at, None, Announce::Gone),
                 State::NeedsAttention => (domain.activated_at, None, Announce::NeedsAttention),
                 _ => (
                     domain.activated_at,

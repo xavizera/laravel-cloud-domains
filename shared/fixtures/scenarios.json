@@ -1281,6 +1281,13 @@
                 "operator_error": null
               }
             },
+            "statuses": {
+              "a": [
+                "verified",
+                "verified",
+                "verified"
+              ]
+            },
             "resolves_to": {
               "portal.example.com": "team:1"
             },
@@ -1317,6 +1324,13 @@
                 "reason": "setup_failed",
                 "operator_error": null
               }
+            },
+            "statuses": {
+              "a": [
+                null,
+                null,
+                null
+              ]
             },
             "resolves_to": {
               "portal.example.com": null
@@ -1378,6 +1392,13 @@
                 "reason": null,
                 "operator_error": null
               }
+            },
+            "statuses": {
+              "a": [
+                "verified",
+                "verified",
+                "verified"
+              ]
             },
             "resolves_to": {
               "portal.example.com": "team:1"
@@ -1577,6 +1598,13 @@
                 "operator_error": null
               }
             },
+            "statuses": {
+              "a": [
+                null,
+                null,
+                null
+              ]
+            },
             "resolves_to": {
               "portal.example.com": null
             },
@@ -1694,6 +1722,13 @@
                 "operator_error": null
               }
             },
+            "statuses": {
+              "a": [
+                null,
+                null,
+                null
+              ]
+            },
             "resolves_to": {
               "portal.example.com": null
             },
@@ -1702,6 +1737,63 @@
               "DomainNeedsAttention"
             ],
             "requests": [
+              "list",
+              "get"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a domain deleted on Cloud during its setup needs attention",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-without-claim"
+            ],
+            "get": [
+              404
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "needs_attention",
+                "reason": "setup_failed",
+                "operator_error": null
+              }
+            },
+            "statuses": {
+              "a": [
+                null,
+                null,
+                null
+              ]
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "create",
               "list",
               "get"
             ]

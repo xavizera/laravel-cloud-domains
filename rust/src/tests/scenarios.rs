@@ -57,6 +57,8 @@ struct Expect {
     #[serde(default)]
     claims: BTreeMap<String, Option<Claim>>,
     #[serde(default)]
+    statuses: BTreeMap<String, [Option<String>; 3]>,
+    #[serde(default)]
     resolves_to: BTreeMap<String, Option<String>>,
     #[serde(default)]
     events: Vec<String>,
@@ -225,6 +227,11 @@ async fn expect(log: &SharedLog, claims: &BTreeMap<String, Uuid>, expected: Expe
             operator_error: domain.operator_error,
         });
         assert_eq!(found, claim, "claim {name}");
+    }
+    for (name, statuses) in expected.statuses {
+        let domain = Domain::find(claims[&name]).await?.expect("the claim");
+        let found = [domain.hostname_status, domain.ssl_status, domain.origin_status];
+        assert_eq!(found, statuses, "statuses of {name}");
     }
     for (hostname, owner) in expected.resolves_to {
         let resolved = resolved_owner(&hostname).await?.map(|id| format!("team:{id}"));
