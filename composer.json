@@ -1,0 +1,54 @@
+{
+    "name": "xavizera/laravel-cloud-domains",
+    "description": "Let your customers connect their own domains to your multi-tenant Laravel application on Laravel Cloud.",
+    "keywords": ["laravel", "laravel-cloud", "custom-domains", "multi-tenancy", "saas"],
+    "license": "MIT",
+    "type": "library",
+    "support": {
+        "issues": "https://github.com/xavizera/laravel-cloud-domains/issues",
+        "source": "https://github.com/xavizera/laravel-cloud-domains"
+    },
+    "authors": [
+        {
+            "name": "Henrique Xavier",
+            "homepage": "https://github.com/xavizera"
+        }
+    ],
+    "require": {
+        "php": "^8.3",
+        "laravel/framework": "^12.0 || ^13.0"
+    },
+    "require-dev": {
+        "larastan/larastan": "^3.0",
+        "laravel/pint": "^1.18",
+        "orchestra/testbench": "^10.0 || ^11.0",
+        "phpunit/phpunit": "^11.5 || ^12.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Xavizera\\CloudDomains\\": "php/src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Xavizera\\CloudDomains\\Tests\\": "php/tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit -c php/phpunit.xml.dist",
+        "analyse": "phpstan analyse -c php/phpstan.neon.dist --memory-limit=1G",
+        "format": "pint php"
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Xavizera\\CloudDomains\\CloudDomainsServiceProvider"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
