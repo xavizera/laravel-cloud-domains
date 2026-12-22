@@ -1,0 +1,83 @@
+name: Go
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Go, ${{ matrix.database }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { database: sqlite, url: 'sqlite::memory:' }
+          - { database: mysql, url: 'mysql://root@127.0.0.1/testing' }
+          - { database: mariadb, url: 'mariadb://root@127.0.0.1/testing' }
+          - { database: pgsql, url: 'postgres://root@127.0.0.1/testing?sslmode=disable' }
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+
+      - name: Start the database
+        if: matrix.database != 'sqlite'
+        run: |
+          case "${{ matrix.database }}" in
+            mysql)
+              docker run -d --name db -p 3306:3306 -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=testing mysql:8.4
+              ready='mysql -h127.0.0.1 -uroot -e "select 1" testing' ;;
+            mariadb)
+              docker run -d --name db -p 3306:3306 -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes -e MARIADB_DATABASE=testing mariadb:11
+              ready='mariadb -h127.0.0.1 -uroot -e "select 1" testing' ;;
+            pgsql)
+              docker run -d --name db -p 5432:5432 -e POSTGRES_USER=root -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=testing postgres:17
+              ready='psql -h127.0.0.1 -Uroot -c "select 1" testing' ;;
+          esac
+
+          for attempt in $(seq 60); do
+            docker exec db sh -c "$ready" >/dev/null 2>&1 && exit 0
+            sleep 1
+          done
+
+          docker logs db
+          exit 1
+
+      - run: go test -race ./...
+        env:
+          TEST_DATABASE_URL: ${{ matrix.url }}
+
+  quality:
+    name: Go code quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+
+      - run: test -z "$(gofmt -l .)"
+      - run: go mod tidy -diff
+      - run: go vet ./...

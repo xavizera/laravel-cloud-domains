@@ -1,0 +1,624 @@
+package clouddomains
+
+import (
+	"context"
+	"strconv"
+	"time"
+	"uuid"
+
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/event"
+	"go.laravel.com/model"
+
+	"github.com/xavizera/laravel-cloud-domains/go/internal/cloud"
+)
+
+// The lifecycle follows shared/specifications/lifecycle.md.
+//
+// Network requests never run inside a transaction. Every write goes through
+// update or drop, which lock the row and stop if another worker, or a removal,
+// changed it since it was read. They report false when they stopped.
+
+const (
+	pendingInterval   = 5 * time.Minute
+	fastWindow        = 15 * time.Minute
+	activeInterval    = 24 * time.Hour
+	operatorInterval  = time.Hour
+	refusedInterval   = time.Minute
+	refusedLimit      = 5 * time.Minute
+	idempotencyWindow = 24 * time.Hour
+)
+
+var (
+	processedStates = []State{StateProvisioning, StateRemoving}
+	polledStates    = []State{StatePendingDNS, StatePendingTLS, StateActive}
+)
+
+// newEvent makes the event to dispatch once a change commits.
+type newEvent func(domain Domain) any
+
+func activated(domain Domain) any      { return DomainActivated{Domain: domain} }
+func deactivated(domain Domain) any    { return DomainDeactivated{Domain: domain} }
+func needsAttention(domain Domain) any { return DomainNeedsAttention{Domain: domain} }
+
+// sync queues the checks that are due.
+func (c *CloudDomains) sync(ctx context.Context) error {
+	if err := c.configured(); err != nil {
+		return err
+	}
+
+	ids, err := due(ctx, processedStates).OrderBy("next_check_at").Pluck[uuid.UUID](ctx, "id")
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := c.dispatch(ctx, processDomain{DomainID: id.String()}); err != nil {
+			return err
+		}
+	}
+
+	poll, err := due(ctx, polledStates).Exists(ctx)
+	if err != nil || !poll {
+		return err
+	}
+
+	return c.dispatch(ctx, pollDomains{})
+}
+
+func (c *CloudDomains) requestCheck(ctx context.Context, domain *Domain) error {
+	if err := model.Refresh(ctx, domain); err != nil {
+		return err
+	}
+	if domain.pending() {
+		return c.dispatch(ctx, refreshDomain{DomainID: domain.ID.String()})
+	}
+
+	changes := db.Values{"next_check_at": date.Now(ctx)}
+	if domain.State == StateNeedsAttention {
+		changes["state"] = StateProvisioning
+		changes["reason"] = nil
+	}
+	if updated, err := c.update(ctx, domain, changes, nil); err != nil || !updated {
+		return err
+	}
+	if domain.IsActive() {
+		return c.dispatch(ctx, pollDomains{})
+	}
+
+	return c.dispatch(ctx, processDomain{DomainID: domain.ID.String()})
+}
+
+func (c *CloudDomains) requestRemoval(ctx context.Context, domain *Domain) error {
+	// Another worker may change the state between the read and the write, and
+	// removal must still win.
+	for {
+		current, err := model.Find[Domain](db.Writer(ctx), domain.ID)
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		var announce newEvent
+		if current.IsActive() {
+			announce = deactivated
+		}
+		removing, err := c.update(ctx, &current, db.Values{
+			"state":         StateRemoving,
+			"reason":        nil,
+			"next_check_at": date.Now(ctx),
+		}, announce)
+		if err != nil {
+			return err
+		}
+		if removing {
+			replace(domain, current)
+
+			return c.dispatch(ctx, processDomain{DomainID: domain.ID.String()})
+		}
+	}
+}
+
+// process takes the next step of a domain that is waiting for this package.
+func (c *CloudDomains) process(ctx context.Context, domain *Domain) error {
+	if err := c.configured(); err != nil {
+		return err
+	}
+
+	switch domain.State {
+	case StateProvisioning:
+		return c.provision(ctx, domain)
+	case StateRemoving:
+		return c.cleanUp(ctx, domain)
+	default:
+		return nil
+	}
+}
+
+// refresh asks Laravel Cloud to check a domain now, because the customer asked.
+func (c *CloudDomains) refresh(ctx context.Context, domain *Domain) error {
+	if err := c.configured(); err != nil {
+		return err
+	}
+	if domain.CloudID == nil || !domain.pending() {
+		return nil
+	}
+	if changed, err := c.environmentChanged(ctx, domain); err != nil || changed {
+		return err
+	}
+
+	result := c.cloud.Verify(ctx, *domain.CloudID)
+	if found := result.Domain(); found != nil {
+		return c.apply(ctx, domain, *found)
+	}
+	if result.Action == cloud.Operator {
+		return c.stop(ctx, domain, operatorError(result))
+	}
+
+	return nil
+}
+
+// poll reads the status of every domain that is due, with as few requests as
+// possible.
+func (c *CloudDomains) poll(ctx context.Context) error {
+	if err := c.configured(); err != nil {
+		return err
+	}
+
+	all, err := due(ctx, polledStates).WhereNotNull("cloud_id").Get(ctx)
+	if err != nil {
+		return err
+	}
+	domains := all[:0]
+	for _, domain := range all {
+		changed, err := c.environmentChanged(ctx, &domain)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			domains = append(domains, domain)
+		}
+	}
+	if len(domains) == 0 {
+		return nil
+	}
+
+	list := c.cloud.List(ctx, c.config.Environment)
+	for i := range domains {
+		domain := &domains[i]
+		if list.Action != cloud.OK {
+			err = c.postpone(ctx, domain, list)
+		} else if found := list.FindByID(*domain.CloudID); found != nil {
+			err = c.apply(ctx, domain, *found)
+		} else {
+			err = c.confirmMissing(ctx, domain)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (c *CloudDomains) provision(ctx context.Context, domain *Domain) error {
+	if changed, err := c.environmentChanged(ctx, domain); err != nil || changed {
+		return err
+	}
+
+	if domain.CloudID != nil {
+		// A Cloud domain that is still here failed, and is replaced by a new one.
+		if deleted, err := c.deleteFromCloud(ctx, domain); err != nil || !deleted {
+			return err
+		}
+		if updated, err := c.update(ctx, domain, db.Values{
+			"cloud_id":        nil,
+			"attempt":         domain.Attempt + 1,
+			"create_sent_at":  nil,
+			"dns_records":     nil,
+			"hostname_status": nil,
+			"ssl_status":      nil,
+			"origin_status":   nil,
+		}, nil); err != nil || !updated {
+			return err
+		}
+	} else if createIsTooOldToRepeat(ctx, domain) {
+		if absent, err := c.nothingWasCreated(ctx, domain); err != nil || !absent {
+			return err
+		}
+		if updated, err := c.update(ctx, domain, db.Values{
+			"attempt":        domain.Attempt + 1,
+			"create_sent_at": nil,
+		}, nil); err != nil || !updated {
+			return err
+		}
+	}
+
+	result, sent, err := c.create(ctx, domain)
+	if err != nil || !sent {
+		return err
+	}
+
+	if created := result.Domain(); created != nil {
+		if updated, err := c.update(ctx, domain, db.Values{
+			"state":             StatePendingDNS,
+			"cloud_id":          created.ID,
+			"dns_records":       dnsRecords(created.Records),
+			"create_refused_at": nil,
+			"operator_error":    nil,
+			"next_check_at":     date.Now(ctx),
+		}, nil); err != nil || !updated {
+			return err
+		}
+
+		return c.dispatch(ctx, pollDomains{})
+	}
+	if result.Action == cloud.RetryLimited {
+		return c.hostnameRefused(ctx, domain)
+	}
+
+	return c.postpone(ctx, domain, result)
+}
+
+func (c *CloudDomains) hostnameRefused(ctx context.Context, domain *Domain) error {
+	now := date.Now(ctx)
+	since := now
+	if domain.CreateRefusedAt != nil {
+		since = *domain.CreateRefusedAt
+	}
+
+	if since.Add(refusedLimit).After(now) {
+		_, err := c.update(ctx, domain, db.Values{
+			"create_refused_at": since,
+			"operator_error":    nil,
+			"next_check_at":     now.Add(refusedInterval),
+		}, nil)
+
+		return err
+	}
+
+	_, err := c.update(ctx, domain, db.Values{
+		"state":             StateNeedsAttention,
+		"reason":            ReasonHostnameUnavailable,
+		"create_refused_at": nil,
+		"operator_error":    nil,
+		"next_check_at":     nil,
+	}, needsAttention)
+
+	return err
+}
+
+func (c *CloudDomains) cleanUp(ctx context.Context, domain *Domain) error {
+	if domain.CloudID == nil && domain.CreateSentAt == nil {
+		return c.drop(ctx, domain)
+	}
+	if changed, err := c.environmentChanged(ctx, domain); err != nil || changed {
+		return err
+	}
+
+	if domain.CloudID == nil {
+		if createIsTooOldToRepeat(ctx, domain) {
+			if absent, err := c.nothingWasCreated(ctx, domain); err != nil || !absent {
+				return err
+			}
+
+			return c.drop(ctx, domain)
+		}
+
+		// Repeating the create with the same key tells us which domain it made, if any.
+		result, sent, err := c.create(ctx, domain)
+		if err != nil || !sent {
+			return err
+		}
+		if result.Action == cloud.RetryLimited {
+			return c.drop(ctx, domain)
+		}
+		created := result.Domain()
+		if created == nil {
+			return c.postpone(ctx, domain, result)
+		}
+		if updated, err := c.update(ctx, domain, db.Values{"cloud_id": created.ID}, nil); err != nil || !updated {
+			return err
+		}
+	}
+
+	if deleted, err := c.deleteFromCloud(ctx, domain); err != nil || !deleted {
+		return err
+	}
+
+	return c.drop(ctx, domain)
+}
+
+// create sends the create request of the domain's current attempt. It reports
+// false if the domain changed meanwhile.
+func (c *CloudDomains) create(ctx context.Context, domain *Domain) (cloud.Result, bool, error) {
+	sentBefore := domain.CreateSentAt
+
+	// Record the request before sending it, so a crash can't hide a domain that it created.
+	if sentBefore == nil {
+		if updated, err := c.update(ctx, domain, db.Values{"create_sent_at": date.Now(ctx)}, nil); err != nil || !updated {
+			return cloud.Result{}, false, err
+		}
+	}
+
+	key := domain.ID.String() + "-" + strconv.Itoa(domain.Attempt)
+	result := c.cloud.Create(ctx, domain.EnvironmentID, domain.Hostname, key)
+
+	switch result.Action {
+	case cloud.Find:
+		list := c.cloud.List(ctx, domain.EnvironmentID)
+		if list.Action != cloud.OK {
+			return list, true, nil
+		}
+		if found := list.FindByName(domain.Hostname); found != nil {
+			return cloud.Result{Action: cloud.OK, Domains: []cloud.Domain{*found}}, true, nil
+		}
+
+		return cloud.Result{Action: cloud.Retry}, true, nil
+	case cloud.Operator, cloud.RetryLimited:
+		// Laravel Cloud answered that this request created nothing.
+		if result.Action == cloud.RetryLimited {
+			sentBefore = nil
+		}
+		updated, err := c.update(ctx, domain, db.Values{"create_sent_at": sentBefore}, nil)
+
+		return result, updated, err
+	default:
+		return result, true, nil
+	}
+}
+
+func createIsTooOldToRepeat(ctx context.Context, domain *Domain) bool {
+	return domain.CreateSentAt != nil && !domain.CreateSentAt.Add(idempotencyWindow).After(date.Now(ctx))
+}
+
+// nothingWasCreated reports that an old create request with an unknown result
+// made nothing.
+func (c *CloudDomains) nothingWasCreated(ctx context.Context, domain *Domain) (bool, error) {
+	list := c.cloud.List(ctx, domain.EnvironmentID)
+	if list.Action != cloud.OK {
+		return false, c.postpone(ctx, domain, list)
+	}
+	if list.FindByName(domain.Hostname) == nil {
+		return true, nil
+	}
+
+	return false, c.stop(ctx, domain, OperatorErrorCreateUnconfirmed)
+}
+
+// deleteFromCloud deletes the domain that this claim created, and reports
+// whether it is confirmed gone.
+func (c *CloudDomains) deleteFromCloud(ctx context.Context, domain *Domain) (bool, error) {
+	result := c.cloud.Delete(ctx, *domain.CloudID)
+
+	if result.Action == cloud.ConfirmMissing {
+		result = c.cloud.List(ctx, domain.EnvironmentID)
+		if result.Action == cloud.OK && result.FindByID(*domain.CloudID) != nil {
+			result = cloud.Result{Action: cloud.Retry}
+		}
+	}
+	if result.Action == cloud.OK {
+		return true, nil
+	}
+
+	return false, c.postpone(ctx, domain, result)
+}
+
+// confirmMissing gets a domain that is missing from the list, because pages can
+// shift between requests.
+func (c *CloudDomains) confirmMissing(ctx context.Context, domain *Domain) error {
+	result := c.cloud.Get(ctx, *domain.CloudID)
+	if found := result.Domain(); found != nil {
+		return c.apply(ctx, domain, *found)
+	}
+	if result.Action == cloud.ConfirmMissing {
+		return c.apply(ctx, domain, cloud.Domain{
+			ID: *domain.CloudID, HostnameStatus: new("failed"), SSLStatus: new("failed"), OriginStatus: new("failed"),
+		})
+	}
+
+	return c.postpone(ctx, domain, result)
+}
+
+// apply records what Laravel Cloud says about a domain.
+func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Domain) error {
+	now := date.Now(ctx)
+	state, reason := stateFor(found.HostnameStatus, found.SSLStatus, found.OriginStatus)
+
+	changes := db.Values{
+		"hostname_status": found.HostnameStatus,
+		"ssl_status":      found.SSLStatus,
+		"origin_status":   found.OriginStatus,
+		"operator_error":  nil,
+		"checked_at":      now,
+	}
+	if found.Records != nil {
+		changes["dns_records"] = dnsRecords(found.Records)
+	}
+
+	var announce newEvent
+
+	if domain.IsActive() {
+		// Losing readiness doesn't change who holds the hostname, so an active
+		// domain keeps resolving.
+		changes["reason"] = nil
+		changes["next_check_at"] = now.Add(activeInterval)
+		if state != StateActive {
+			changes["reason"] = ReasonNotReady
+			if domain.Reason == nil {
+				announce = needsAttention
+			}
+		}
+		_, err := c.update(ctx, domain, changes, announce)
+
+		return err
+	}
+
+	changes["state"] = state
+	changes["reason"] = reason
+	switch state {
+	case StateActive:
+		changes["activated_at"] = now
+		changes["next_check_at"] = now.Add(activeInterval)
+		announce = activated
+	case StateNeedsAttention:
+		changes["next_check_at"] = nil
+		announce = needsAttention
+	default:
+		changes["next_check_at"] = nextPendingCheck(domain, now)
+	}
+	_, err := c.update(ctx, domain, changes, announce)
+
+	return err
+}
+
+func dnsRecords(records []cloud.Record) DNSRecords {
+	converted := make(DNSRecords, len(records))
+	for i, record := range records {
+		converted[i] = DNSRecord(record)
+	}
+
+	return converted
+}
+
+// stateFor decides the state that a set of provider statuses leads to. Values
+// we don't know never activate a domain.
+func stateFor(hostname, ssl, origin *string) (State, *Reason) {
+	is := func(status *string, value string) bool { return status != nil && *status == value }
+	stopped := func(status *string) bool { return is(status, "failed") || is(status, "disabled") }
+
+	switch {
+	case is(hostname, "verified") && is(ssl, "verified") && is(origin, "verified"):
+		return StateActive, nil
+	case stopped(hostname) || stopped(ssl) || stopped(origin):
+		return StateNeedsAttention, new(ReasonSetupFailed)
+	case is(hostname, "verified") && is(origin, "verified"):
+		return StatePendingTLS, nil
+	default:
+		return StatePendingDNS, nil
+	}
+}
+
+// nextPendingCheck checks a new setup at every sync, because most customers
+// publish their records right away.
+func nextPendingCheck(domain *Domain, now time.Time) time.Time {
+	if domain.CreateSentAt != nil && domain.CreateSentAt.Add(fastWindow).After(now) {
+		// The sync runs at the start of a minute, so a full minute from now would miss the next one.
+		return now.Truncate(time.Minute).Add(time.Minute)
+	}
+
+	return now.Add(pendingInterval)
+}
+
+func (c *CloudDomains) postpone(ctx context.Context, domain *Domain, result cloud.Result) error {
+	if result.Action == cloud.Operator {
+		return c.stop(ctx, domain, operatorError(result))
+	}
+
+	_, err := c.update(ctx, domain, db.Values{
+		"next_check_at": date.Now(ctx).Add(max(pendingInterval, result.RetryAfter)),
+	}, nil)
+
+	return err
+}
+
+func (c *CloudDomains) stop(ctx context.Context, domain *Domain, problem OperatorError) error {
+	_, err := c.update(ctx, domain, db.Values{
+		"operator_error": problem,
+		"next_check_at":  date.Now(ctx).Add(operatorInterval),
+	}, nil)
+
+	return err
+}
+
+func operatorError(result cloud.Result) OperatorError {
+	switch result.Status {
+	case 401, 403:
+		return OperatorErrorUnauthorized
+	case 404:
+		return OperatorErrorEnvironmentUnavailable
+	default:
+		return OperatorErrorRequestRejected
+	}
+}
+
+func (c *CloudDomains) environmentChanged(ctx context.Context, domain *Domain) (bool, error) {
+	if domain.EnvironmentID == c.config.Environment {
+		return false, nil
+	}
+
+	return true, c.stop(ctx, domain, OperatorErrorEnvironmentMismatch)
+}
+
+func due(ctx context.Context, in []State) *model.Builder[Domain] {
+	return model.Query[Domain]().WhereIn("state", in).WhereLe("next_check_at", date.Now(ctx))
+}
+
+// update changes a domain, unless it changed since it was read.
+func (c *CloudDomains) update(ctx context.Context, domain *Domain, changes db.Values, announce newEvent) (bool, error) {
+	var updated Domain
+	ok, err := locked(ctx, domain, func(ctx context.Context, current *Domain) error {
+		if err := model.Update(ctx, current, changes); err != nil {
+			return err
+		}
+		updated = *current
+		if announce == nil {
+			return nil
+		}
+
+		return event.Dispatch(ctx, announce(updated))
+	})
+	if ok {
+		replace(domain, updated)
+	}
+
+	return ok, err
+}
+
+// drop forgets a domain, unless it changed since it was read.
+func (c *CloudDomains) drop(ctx context.Context, domain *Domain) error {
+	_, err := locked(ctx, domain, func(ctx context.Context, current *Domain) error {
+		if err := model.Delete(ctx, current); err != nil {
+			return err
+		}
+
+		return event.Dispatch(ctx, DomainRemoved{
+			ID:        current.ID,
+			Hostname:  current.Hostname,
+			OwnerType: current.OwnerType,
+			OwnerID:   current.OwnerID,
+		})
+	})
+
+	return err
+}
+
+func locked(ctx context.Context, domain *Domain, change func(ctx context.Context, current *Domain) error) (bool, error) {
+	ok := false
+	err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {
+		ok = false
+		current, err := model.Query[Domain]().LockForUpdate().Find(ctx, domain.ID)
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current.State != domain.State || current.Attempt != domain.Attempt {
+			return nil
+		}
+		ok = true
+
+		return change(ctx, &current)
+	})
+
+	return ok && err == nil, err
+}
+
+// replace copies a row that was read again, and keeps the loaded owner.
+func replace(domain *Domain, row Domain) {
+	row.Owner = domain.Owner
+	*domain = row
+}

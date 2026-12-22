@@ -11,12 +11,12 @@ $domain->dnsRecords(); // What your customer has to publish
 The package creates the domain on Laravel Cloud, shows your customer the DNS records that Cloud asks for, and follows the domain until it's ready. Your application then finds the right tenant for each request with one database query.
 
 > [!NOTE]
-> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud.
+> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud with the PHP package.
 
 | Language | Status |
 | --- | --- |
 | Laravel (PHP) | In development, documented below |
-| Laravel Go | Planned |
+| Laravel Go | In development, see [its guide](go/README.md) |
 | Laravel Rust | Planned |
 
 ## Requirements
