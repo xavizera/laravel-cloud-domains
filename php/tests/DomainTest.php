@@ -77,6 +77,7 @@ final class DomainTest extends TestCase
         $fake = CloudDomains::fake();
         $team = $this->team();
         $failed = $fake->fail($team->addCustomDomain('failed.example.com'));
+        $retried = $fake->fail($team->addCustomDomain('retried.example.com'));
         $active = $fake->activate($team->addCustomDomain('portal.example.com'));
         $this->app->make(CloudClient::class)->delete((string) $active->cloud_id);
 
@@ -85,14 +86,24 @@ final class DomainTest extends TestCase
         $this->assertSame(DomainState::NeedsAttention, $active->refresh()->state);
 
         $this->travel(8)->days();
-        Domain::query()
+        $eligible = Domain::query()
             ->where('state', DomainState::NeedsAttention)
             ->whereNull('activated_at')
-            ->where('updated_at', '<', now()->subWeek())
-            ->get()
-            ->each->remove();
+            ->where('updated_at', '<', now()->subWeek());
+
+        foreach ((clone $eligible)->select('id')->lazyById() as $candidate) {
+            if ($candidate->is($retried)) {
+                $retried->verify();
+                $fake->activate($retried);
+            }
+
+            $candidate->getConnection()->transaction(function () use ($eligible, $candidate) {
+                (clone $eligible)->lockForUpdate()->find($candidate->id)?->remove();
+            }, attempts: 3);
+        }
 
         $this->assertSame(DomainState::Removing, $failed->refresh()->state);
+        $this->assertSame(DomainState::Active, $retried->refresh()->state);
         $this->assertSame(DomainState::NeedsAttention, $active->refresh()->state);
     }
 

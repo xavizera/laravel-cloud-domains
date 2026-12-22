@@ -118,18 +118,22 @@ The package leaves ownership checks to you. The first tenant to add a domain hol
 
 Reserve your own domains in the [configuration](#configuration).
 
-Failed setups keep the hostname until someone removes them. To clean up only those that never connected, check `activated_at` too. A previously active domain can also need attention.
+Failed setups keep the hostname until someone removes them. To clean up only those that never connected, check `activated_at` too. Recheck each domain under a lock before removing it, because the customer may have retried setup in the meantime.
 
 ```php
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\Enums\DomainState;
 
-Domain::query()
+$eligible = Domain::query()
     ->where('state', DomainState::NeedsAttention)
     ->whereNull('activated_at')
-    ->where('updated_at', '<', now()->subWeek())
-    ->get()
-    ->each->remove();
+    ->where('updated_at', '<', now()->subWeek());
+
+foreach ((clone $eligible)->select('id')->lazyById() as $candidate) {
+    $candidate->getConnection()->transaction(function () use ($eligible, $candidate) {
+        (clone $eligible)->lockForUpdate()->find($candidate->id)?->remove();
+    }, attempts: 3);
+}
 ```
 
 ### Follow its progress
