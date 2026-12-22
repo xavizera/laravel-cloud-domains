@@ -43,7 +43,11 @@ Problems only the operator can fix, such as an invalid token, are kept separatel
 
 ## Proving ownership
 
-The customer publishes a TXT record at `_tenant-verify.<hostname>` with the claim's token. Any one matching TXT value is enough. An A or CNAME record is never proof.
+The customer publishes a TXT record at `_tenant-verify.<hostname>` with the claim's token. Any one matching TXT value is enough.
+
+Ask the domain's own nameservers first. Other resolvers may remember for 30 minutes or more that the record doesn't exist, so a customer who adds it after our first check would have to wait. Use TCP, because forged UDP answers could fake a proof, and contact only public addresses, because customers choose their nameservers. If that gives no value, ask the system's resolver, which also follows a CNAME.
+
+An A or CNAME record is never proof.
 
 When the token matches, set `proven_hostname` in the same write that changes the state. Its unique index decides races. The winner moves to `provisioning` and `OwnershipVerified` is dispatched. The loser stays in `awaiting_ownership` with `hostname_unavailable`.
 
