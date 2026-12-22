@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+# Composer installs only what PHP applications need.
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/CONTRIBUTING.md export-ignore
+/SECURITY.md export-ignore
+/go export-ignore
+/php/phpstan.neon.dist export-ignore
+/php/phpunit.xml.dist export-ignore
+/php/tests export-ignore
+/rust export-ignore
+/shared export-ignore
