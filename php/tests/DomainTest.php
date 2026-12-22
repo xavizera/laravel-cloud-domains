@@ -257,6 +257,33 @@ final class DomainTest extends TestCase
     }
 
     #[Test]
+    public function a_list_that_exceeds_the_page_limit_needs_operator_attention(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $domain->update(['state' => DomainState::Active, 'cloud_id' => 'domain-1']);
+        Http::fake(['*' => Http::response(['data' => [], 'links' => ['next' => 'more']])]);
+
+        $this->app->make(DomainLifecycle::class)->poll();
+
+        Http::assertSentCount(100);
+        $this->assertTrue($domain->refresh()->isActive());
+        $this->assertSame(OperatorError::PaginationLimitExceeded, $domain->operator_error);
+        $this->artisan('cloud-domains:status')->expectsOutputToContain('100 pages')->assertFailed();
+    }
+
+    #[Test]
+    public function a_list_can_end_on_page_100(): void
+    {
+        Http::fake([
+            '*page=100' => Http::response(['data' => []]),
+            '*' => Http::response(['data' => [], 'links' => ['next' => 'more']]),
+        ]);
+
+        $this->assertTrue($this->app->make(CloudClient::class)->list('env-1')->ok());
+        Http::assertSentCount(100);
+    }
+
+    #[Test]
     public function the_status_command_shows_problems_to_the_operator(): void
     {
         $domain = $this->team()->addCustomDomain('portal.example.com');

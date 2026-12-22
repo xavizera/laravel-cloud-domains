@@ -27,13 +27,14 @@ type Action string
 
 // The actions, as shared/specifications/cloud-api.md describes them.
 const (
-	OK             Action = "ok"
-	Retry          Action = "retry"
-	RetryLimited   Action = "retry_limited"
-	Find           Action = "find"
-	ConfirmMissing Action = "confirm_missing"
-	Operator       Action = "operator"
-	Ignore         Action = "ignore"
+	OK              Action = "ok"
+	Retry           Action = "retry"
+	RetryLimited    Action = "retry_limited"
+	Find            Action = "find"
+	ConfirmMissing  Action = "confirm_missing"
+	Operator        Action = "operator"
+	PaginationLimit Action = "pagination_limit"
+	Ignore          Action = "ignore"
 )
 
 // Result is the outcome of a request.

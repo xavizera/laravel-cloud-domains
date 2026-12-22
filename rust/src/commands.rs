@@ -70,6 +70,9 @@ const fn explain(problem: OperatorError) -> &'static str {
         OperatorError::RequestRejected => {
             "Laravel Cloud rejected the request. Update this package, or report the problem."
         }
+        OperatorError::PaginationLimitExceeded => {
+            "The domain list exceeds 100 pages. Check the number of domains in this environment or report the problem."
+        }
         OperatorError::CreateUnconfirmed => {
             "Laravel Cloud has this domain, but it may not be ours. If nothing else uses it, delete it there."
         }

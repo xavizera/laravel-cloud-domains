@@ -536,7 +536,10 @@ func nextPendingCheck(domain *Domain, now time.Time) time.Time {
 }
 
 func (c *CloudDomains) postpone(ctx context.Context, domain *Domain, result cloud.Result) error {
-	if result.Action == cloud.Operator {
+	switch result.Action {
+	case cloud.PaginationLimit:
+		return c.stop(ctx, domain, OperatorErrorPaginationLimitExceeded)
+	case cloud.Operator:
 		return c.stop(ctx, domain, operatorError(result))
 	}
 

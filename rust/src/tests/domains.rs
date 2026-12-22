@@ -332,6 +332,30 @@ async fn missing_settings_are_reported() -> laravel::Result<()> {
 }
 
 #[laravel::test(app = test_app)]
+async fn a_list_that_exceeds_the_page_limit_needs_operator_attention(app: Application) -> laravel::Result<()> {
+    let mut domain = add(&new_team().await?).await?;
+    update!(domain {
+        state: State::Active,
+        cloud_id: "domain-1".to_owned()
+    })
+    .await?;
+    let http = client::fake().with("*", json!({ "data": [], "links": { "next": "more" } }));
+
+    CloudDomains::resolve().await?.poll().await?;
+
+    http.assert_sent_count(100);
+    domain.refresh().await?;
+    assert!(domain.is_active());
+    assert_eq!(domain.operator_error, Some(OperatorError::PaginationLimitExceeded));
+    app.command("cloud-domains:status")
+        .await
+        .assert_failed()
+        .assert_output_contains("100 pages");
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
 async fn the_status_command_shows_problems_to_the_operator(app: Application) -> laravel::Result<()> {
     let mut domain = add(&new_team().await?).await?;
 

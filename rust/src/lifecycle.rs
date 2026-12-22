@@ -584,8 +584,10 @@ impl CloudDomains {
     }
 
     async fn postpone(&self, domain: &mut Domain, outcome: &Outcome) -> laravel::Result<()> {
-        if outcome.action == Action::Operator {
-            return self.stop(domain, operator_error(outcome)).await;
+        match outcome.action {
+            Action::PaginationLimit => return self.stop(domain, OperatorError::PaginationLimitExceeded).await,
+            Action::Operator => return self.stop(domain, operator_error(outcome)).await,
+            _ => {}
         }
 
         let wait = PENDING_INTERVAL.max(outcome.retry_after.unwrap_or_default());

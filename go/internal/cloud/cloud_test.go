@@ -145,11 +145,13 @@ func TestResponsesBecomeActions(t *testing.T) {
 	fake.AssertSentCount(5)
 }
 
-func TestAnEndlessListIsNotTrusted(t *testing.T) {
+func TestAListCanEndOnPage100(t *testing.T) {
 	client, fake := newApp(t)
+	fake.Respond("*page=100", httpclienttest.JSON(map[string]any{"data": []any{}}))
 	fake.Respond("*", httpclienttest.JSON(map[string]any{"data": []any{}, "links": map[string]any{"next": "more"}}))
 
-	if got := cloud.NewClient("secret").List(client.Context(), "env-1").Action; got != cloud.Retry {
+	if got := cloud.NewClient("secret").List(client.Context(), "env-1").Action; got != cloud.OK {
 		t.Errorf("got %s", got)
 	}
+	fake.AssertSentCount(100)
 }

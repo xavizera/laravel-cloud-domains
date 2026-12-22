@@ -80,7 +80,7 @@ func (c *Client) List(ctx context.Context, environment string) Result {
 	}
 
 	// An incomplete list could make a domain look deleted.
-	return Result{Action: Retry}
+	return Result{Action: PaginationLimit}
 }
 
 // Get implements [API].

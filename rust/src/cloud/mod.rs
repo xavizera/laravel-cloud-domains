@@ -69,6 +69,7 @@ pub(crate) enum Action {
     Find,
     ConfirmMissing,
     Operator,
+    PaginationLimit,
     Ignore,
 }
 

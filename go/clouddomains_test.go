@@ -285,6 +285,22 @@ func TestTheSyncRunsEveryMinuteAndNeedsConfiguration(t *testing.T) {
 	}
 }
 
+func TestAListThatExceedsThePageLimitNeedsOperatorAttention(t *testing.T) {
+	client := newApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	must(t, model.Update(ctx, domain, db.Values{"state": clouddomains.StateActive, "cloud_id": "domain-1"}))
+	fake := httpclienttest.New(client).Respond("*", httpclienttest.JSON(map[string]any{"data": []any{}, "links": map[string]any{"next": "more"}}))
+
+	must(t, clouddomains.Poll(ctx))
+
+	fake.AssertSentCount(100)
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateActive)
+	equal(t, "operator error", deref(domain.OperatorError), clouddomains.OperatorErrorPaginationLimitExceeded)
+	client.Command("cloud-domains:status").AssertFailed().AssertOutputContains("100 pages")
+}
+
 func TestTheStatusCommandShowsProblemsToTheOperator(t *testing.T) {
 	client := newApp(t)
 	domain := add(t, client, newTeam(t, client), "portal.example.com")

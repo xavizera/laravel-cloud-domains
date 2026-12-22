@@ -54,11 +54,12 @@ type OperatorError string
 
 // The problems that cloud-domains:status explains.
 const (
-	OperatorErrorUnauthorized           OperatorError = "unauthorized"
-	OperatorErrorEnvironmentUnavailable OperatorError = "environment_unavailable"
-	OperatorErrorEnvironmentMismatch    OperatorError = "environment_mismatch"
-	OperatorErrorRequestRejected        OperatorError = "request_rejected"
-	OperatorErrorCreateUnconfirmed      OperatorError = "create_unconfirmed"
+	OperatorErrorUnauthorized            OperatorError = "unauthorized"
+	OperatorErrorEnvironmentUnavailable  OperatorError = "environment_unavailable"
+	OperatorErrorEnvironmentMismatch     OperatorError = "environment_mismatch"
+	OperatorErrorRequestRejected         OperatorError = "request_rejected"
+	OperatorErrorPaginationLimitExceeded OperatorError = "pagination_limit_exceeded"
+	OperatorErrorCreateUnconfirmed       OperatorError = "create_unconfirmed"
 )
 
 // Owner is a model that owns domains. List every owner in laravel.Options.Morphs.

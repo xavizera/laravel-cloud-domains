@@ -82,7 +82,7 @@ impl Client {
         }
 
         // An incomplete list could make a domain look deleted.
-        Outcome::new(Action::Retry)
+        Outcome::new(Action::PaginationLimit)
     }
 
     pub(crate) async fn get(&self, id: &str) -> Outcome {

@@ -65,6 +65,8 @@ pub enum OperatorError {
     EnvironmentMismatch,
     /// Laravel Cloud rejected the request.
     RequestRejected,
+    /// The environment's domain list exceeded the package's 100-page limit.
+    PaginationLimitExceeded,
     /// Laravel Cloud has the domain, but it may not be ours.
     CreateUnconfirmed,
 }
