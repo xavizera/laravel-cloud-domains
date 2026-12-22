@@ -31,7 +31,10 @@ Problems only the operator can fix, such as an invalid token, are kept separatel
 | `environment_unavailable` | The token cannot reach the environment (404) |
 | `environment_mismatch` | The claim belongs to another environment than the configured one |
 | `request_rejected` | Cloud rejected the request for any other reason |
+| `pagination_limit_exceeded` | The environment's domain list exceeded the package's 100-page limit |
 | `create_unconfirmed` | Cloud has the hostname, but we cannot tell whether we created it |
+
+`cloud-domains:status` reports missing settings and recorded operator errors. It exits with an error if the token or environment ID is missing, even when there are no claims, or if any claim has an operator error. It doesn't call Cloud.
 
 ## Claiming
 
@@ -96,7 +99,7 @@ Return a domain only when a claim is `active`, its `hostname` equals the normali
 
 ## Rules for jobs
 
-- Before every write, lock the row and check that the claim still exists, in the state and attempt the job started from. If not, stop: another worker or a removal got there first.
+- Before every write, lock the row and check that the claim still exists, in the state and attempt the job started from. For active claims, also check whether `not_ready` changed. If any check fails, stop: another worker or a removal got there first.
 - Never hold a database transaction open during a network request.
 - If the configured environment ID differs from the claim's, send nothing and set `operator_error` to `environment_mismatch`.
 - Dispatch events after the write commits, once per change.
@@ -117,4 +120,6 @@ Return a domain only when a claim is `active`, its `hostname` equals the normali
 
 - Several owners adding the same hostname at the same time.
 - Removal while a create request is in flight.
+- Overlapping polls reporting the same loss of readiness dispatch only one `DomainNeedsAttention`.
+- A list that ends on page 100 succeeds. A list with another page after that reports an operator error.
 - A stale job for a claim whose hostname now belongs to a new claim.

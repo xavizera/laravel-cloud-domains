@@ -27,6 +27,8 @@ Send `Idempotency-Key: <claim ID>-<attempt>`. Repeating a request with the same 
 
 List the environment's domains and follow `links.next` until it is empty. Listing also returns domains this package did not create. Ignore them.
 
+If page 100 still has a next page, discard the incomplete list and report `pagination_limit_exceeded`. Never infer that a domain is missing from a partial list.
+
 If a claim's domain is not in the list, get it by ID before deciding it is missing, because pages can shift between requests.
 
 ## Verify
