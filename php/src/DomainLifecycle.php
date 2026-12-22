@@ -1,0 +1,597 @@
+<?php
+
+namespace Xavizera\CloudDomains;
+
+use Closure;
+use Illuminate\Contracts\Config\Repository;
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Carbon;
+use Xavizera\CloudDomains\Cloud\Action;
+use Xavizera\CloudDomains\Cloud\CloudClient;
+use Xavizera\CloudDomains\Cloud\CloudDomain;
+use Xavizera\CloudDomains\Cloud\Result;
+use Xavizera\CloudDomains\Dns\DnsResolver;
+use Xavizera\CloudDomains\Enums\DomainReason;
+use Xavizera\CloudDomains\Enums\DomainState;
+use Xavizera\CloudDomains\Enums\OperatorError;
+use Xavizera\CloudDomains\Events\DomainActivated;
+use Xavizera\CloudDomains\Events\DomainDeactivated;
+use Xavizera\CloudDomains\Events\DomainNeedsAttention;
+use Xavizera\CloudDomains\Events\DomainRemoved;
+use Xavizera\CloudDomains\Events\OwnershipVerified;
+use Xavizera\CloudDomains\Jobs\PollDomains;
+use Xavizera\CloudDomains\Jobs\ProcessDomain;
+use Xavizera\CloudDomains\Jobs\RefreshDomain;
+
+/**
+ * Moves domains through their lifecycle.
+ *
+ * Network requests never run inside a transaction. Every write goes through update() or drop(), which lock
+ * the row and stop if another worker, or a removal, changed it since it was read.
+ *
+ * @internal
+ */
+class DomainLifecycle
+{
+    private const PENDING_INTERVAL = 5 * 60;
+
+    private const ACTIVE_INTERVAL = 24 * 60 * 60;
+
+    private const OPERATOR_INTERVAL = 60 * 60;
+
+    private const REFUSED_INTERVAL = 60;
+
+    private const REFUSED_LIMIT = 5 * 60;
+
+    private const IDEMPOTENCY_WINDOW = 24 * 60 * 60;
+
+    public function __construct(
+        private readonly CloudClient $cloud,
+        private readonly DnsResolver $dns,
+        private readonly Dispatcher $events,
+        private readonly Repository $config,
+    ) {}
+
+    /**
+     * Queue the checks that are due.
+     */
+    public function dispatchDue(): void
+    {
+        $this->due(DomainState::processed())
+            ->select('id')
+            ->lazyById(500, 'id')
+            ->each(fn (Domain $domain) => ProcessDomain::dispatch($domain->id));
+
+        if ($this->due(DomainState::polled())->exists()) {
+            PollDomains::dispatch();
+        }
+    }
+
+    public function requestCheck(Domain $domain): void
+    {
+        $domain->refresh();
+
+        if (in_array($domain->state, [DomainState::PendingDns, DomainState::PendingTls], true)) {
+            RefreshDomain::dispatch($domain->id)->afterCommit();
+
+            return;
+        }
+
+        $changes = ['next_check_at' => now()];
+
+        if ($domain->state === DomainState::NeedsAttention) {
+            $changes += ['state' => DomainState::Provisioning, 'reason' => null];
+        }
+
+        if ($this->update($domain, $changes)) {
+            $domain->state === DomainState::Active
+                ? PollDomains::dispatch()->afterCommit()
+                : ProcessDomain::dispatch($domain->id)->afterCommit();
+        }
+    }
+
+    public function requestRemoval(Domain $domain): void
+    {
+        // Another worker may change the state between the read and the write, and removal must still win.
+        do {
+            $current = Domain::query()->find($domain->id);
+
+            if ($current === null) {
+                return;
+            }
+
+            $removing = $this->update($current, [
+                'state' => DomainState::Removing,
+                'reason' => null,
+                'next_check_at' => now(),
+            ], $current->isActive() ? DomainDeactivated::class : null);
+        } while (! $removing);
+
+        $domain->setRawAttributes($current->getAttributes(), true);
+
+        ProcessDomain::dispatch($domain->id)->afterCommit();
+    }
+
+    /**
+     * Take the next step of a domain that is waiting for this package.
+     */
+    public function process(Domain $domain): void
+    {
+        match ($domain->state) {
+            DomainState::AwaitingOwnership => $this->checkOwnership($domain),
+            DomainState::Provisioning => $this->provision($domain),
+            DomainState::Removing => $this->cleanUp($domain),
+            default => null,
+        };
+    }
+
+    /**
+     * Ask Laravel Cloud to check a domain now, because the customer asked.
+     */
+    public function refresh(Domain $domain): void
+    {
+        if ($domain->cloud_id === null
+            || ! in_array($domain->state, [DomainState::PendingDns, DomainState::PendingTls], true)
+            || $this->environmentChanged($domain)) {
+            return;
+        }
+
+        $result = $this->cloud->verify($domain->cloud_id);
+
+        if ($result->ok() && $result->domain()) {
+            $this->apply($domain, $result->domain());
+        } elseif ($result->action === Action::Operator) {
+            $this->stop($domain, $result);
+        }
+    }
+
+    /**
+     * Read the status of every domain that is due, with as few requests as possible.
+     */
+    public function poll(): void
+    {
+        $domains = $this->due(DomainState::polled())
+            ->whereNotNull('cloud_id')
+            ->get()
+            ->reject(fn (Domain $domain) => $this->environmentChanged($domain));
+
+        if ($domains->isEmpty()) {
+            return;
+        }
+
+        $list = $this->cloud->list($this->environment());
+
+        foreach ($domains as $domain) {
+            if (! $list->ok()) {
+                $this->postpone($domain, $list);
+
+                continue;
+            }
+
+            $found = $list->findById((string) $domain->cloud_id);
+
+            $found ? $this->apply($domain, $found) : $this->confirmMissing($domain);
+        }
+    }
+
+    private function checkOwnership(Domain $domain): void
+    {
+        if ($domain->expires_at !== null && ! $domain->expires_at->isFuture()) {
+            $this->drop($domain, dispatch: false);
+
+            return;
+        }
+
+        if ($this->environmentChanged($domain)) {
+            return;
+        }
+
+        if (! in_array($domain->token, $this->dns->txt($domain->challengeName()), true)) {
+            $this->update($domain, ['next_check_at' => $this->after(self::PENDING_INTERVAL), 'checked_at' => now(), 'operator_error' => null]);
+
+            return;
+        }
+
+        try {
+            $proven = $this->update($domain, [
+                'state' => DomainState::Provisioning,
+                'proven_hostname' => $domain->hostname,
+                'reason' => null,
+                'operator_error' => null,
+                'verified_at' => now(),
+                'checked_at' => now(),
+                'expires_at' => null,
+            ], OwnershipVerified::class);
+        } catch (UniqueConstraintViolationException) {
+            $this->update($domain, [
+                'reason' => DomainReason::HostnameUnavailable,
+                'next_check_at' => $this->after(self::PENDING_INTERVAL),
+                'checked_at' => now(),
+            ]);
+
+            return;
+        }
+
+        if ($proven) {
+            $this->provision($domain);
+        }
+    }
+
+    private function provision(Domain $domain): void
+    {
+        if ($this->environmentChanged($domain)) {
+            return;
+        }
+
+        // A Cloud domain that is still here failed, and is replaced by a new one.
+        if ($domain->cloud_id !== null) {
+            if (! $this->deleteFromCloud($domain) || ! $this->update($domain, [
+                'cloud_id' => null,
+                'attempt' => $domain->attempt + 1,
+                'create_sent_at' => null,
+                'dns_records' => null,
+                'hostname_status' => null,
+                'ssl_status' => null,
+                'origin_status' => null,
+            ])) {
+                return;
+            }
+        } elseif ($this->createIsTooOldToRepeat($domain)) {
+            if (! $this->nothingWasCreated($domain)
+                || ! $this->update($domain, ['attempt' => $domain->attempt + 1, 'create_sent_at' => null])) {
+                return;
+            }
+        }
+
+        $result = $this->create($domain);
+
+        if ($result === null) {
+            return;
+        }
+
+        if ($result->ok() && $result->domain()) {
+            $created = $this->update($domain, [
+                'state' => DomainState::PendingDns,
+                'cloud_id' => $result->domain()->id,
+                'dns_records' => $result->domain()->dnsRecords ?? [],
+                'create_refused_at' => null,
+                'operator_error' => null,
+                'next_check_at' => now(),
+            ]);
+
+            if ($created) {
+                PollDomains::dispatch()->afterCommit();
+            }
+        } elseif ($result->action === Action::RetryLimited) {
+            $this->hostnameRefused($domain);
+        } else {
+            $this->postpone($domain, $result);
+        }
+    }
+
+    private function hostnameRefused(Domain $domain): void
+    {
+        $since = $domain->create_refused_at ?? now();
+
+        if ($since->copy()->addSeconds(self::REFUSED_LIMIT)->isFuture()) {
+            $this->update($domain, [
+                'create_refused_at' => $since,
+                'operator_error' => null,
+                'next_check_at' => $this->after(self::REFUSED_INTERVAL),
+            ]);
+
+            return;
+        }
+
+        $this->update($domain, [
+            'state' => DomainState::NeedsAttention,
+            'reason' => DomainReason::HostnameUnavailable,
+            'create_refused_at' => null,
+            'operator_error' => null,
+            'next_check_at' => null,
+        ], DomainNeedsAttention::class);
+    }
+
+    private function cleanUp(Domain $domain): void
+    {
+        if ($domain->cloud_id === null && $domain->create_sent_at === null) {
+            $this->drop($domain);
+
+            return;
+        }
+
+        if ($this->environmentChanged($domain)) {
+            return;
+        }
+
+        if ($domain->cloud_id === null) {
+            if ($this->createIsTooOldToRepeat($domain)) {
+                if ($this->nothingWasCreated($domain)) {
+                    $this->drop($domain);
+                }
+
+                return;
+            }
+
+            // Repeating the create with the same key tells us which domain it made, if any.
+            $result = $this->create($domain);
+
+            if ($result === null) {
+                return;
+            }
+
+            if ($result->action === Action::RetryLimited) {
+                $this->drop($domain);
+
+                return;
+            }
+
+            if (! $result->ok() || ! $result->domain()) {
+                $this->postpone($domain, $result);
+
+                return;
+            }
+
+            if (! $this->update($domain, ['cloud_id' => $result->domain()->id])) {
+                return;
+            }
+        }
+
+        if ($this->deleteFromCloud($domain)) {
+            $this->drop($domain);
+        }
+    }
+
+    /**
+     * Send the create request of the domain's current attempt. Returns null if the domain changed meanwhile.
+     */
+    private function create(Domain $domain): ?Result
+    {
+        $sentBefore = $domain->create_sent_at;
+
+        // Record the request before sending it, so a crash can't hide a domain that it created.
+        if ($sentBefore === null && ! $this->update($domain, ['create_sent_at' => now()])) {
+            return null;
+        }
+
+        $result = $this->cloud->create($domain->environment_id, $domain->hostname, $domain->id.'-'.$domain->attempt);
+
+        if ($result->action === Action::Find) {
+            $list = $this->cloud->list($domain->environment_id);
+            $found = $list->ok() ? $list->findByName($domain->hostname) : null;
+
+            return match (true) {
+                $found !== null => new Result(Action::Ok, [$found]),
+                $list->ok() => new Result(Action::Retry),
+                default => $list,
+            };
+        }
+
+        // Laravel Cloud answered that it created nothing.
+        $rejected = match ($result->action) {
+            Action::Operator => $this->update($domain, ['create_sent_at' => $sentBefore]),
+            Action::RetryLimited => $this->update($domain, ['create_sent_at' => null]),
+            default => true,
+        };
+
+        return $rejected ? $result : null;
+    }
+
+    private function createIsTooOldToRepeat(Domain $domain): bool
+    {
+        return $domain->create_sent_at !== null
+            && ! $domain->create_sent_at->copy()->addSeconds(self::IDEMPOTENCY_WINDOW)->isFuture();
+    }
+
+    /**
+     * Determine that an old create request with an unknown result made nothing.
+     */
+    private function nothingWasCreated(Domain $domain): bool
+    {
+        $list = $this->cloud->list($domain->environment_id);
+
+        if (! $list->ok()) {
+            $this->postpone($domain, $list);
+
+            return false;
+        }
+
+        if ($list->findByName($domain->hostname) === null) {
+            return true;
+        }
+
+        $this->update($domain, [
+            'operator_error' => OperatorError::CreateUnconfirmed,
+            'next_check_at' => $this->after(self::OPERATOR_INTERVAL),
+        ]);
+
+        return false;
+    }
+
+    /**
+     * Delete the domain that this claim created, and confirm that it is gone.
+     */
+    private function deleteFromCloud(Domain $domain): bool
+    {
+        $result = $this->cloud->delete((string) $domain->cloud_id);
+
+        if ($result->action === Action::ConfirmMissing) {
+            $list = $this->cloud->list($domain->environment_id);
+
+            $result = $list->ok() && $list->findById((string) $domain->cloud_id) !== null
+                ? new Result(Action::Retry)
+                : $list;
+        }
+
+        if ($result->ok()) {
+            return true;
+        }
+
+        $this->postpone($domain, $result);
+
+        return false;
+    }
+
+    /**
+     * Get a domain that is missing from the list, because pages can shift between requests.
+     */
+    private function confirmMissing(Domain $domain): void
+    {
+        $result = $this->cloud->get((string) $domain->cloud_id);
+
+        if ($result->ok() && $result->domain()) {
+            $this->apply($domain, $result->domain());
+        } elseif ($result->action === Action::ConfirmMissing) {
+            $this->apply($domain, new CloudDomain((string) $domain->cloud_id, $domain->hostname, 'failed', 'failed', 'failed'));
+        } else {
+            $this->postpone($domain, $result);
+        }
+    }
+
+    /**
+     * Record what Laravel Cloud says about a domain.
+     */
+    private function apply(Domain $domain, CloudDomain $cloud): void
+    {
+        [$state, $reason] = CloudDomain::stateFor($cloud->hostnameStatus, $cloud->sslStatus, $cloud->originStatus);
+
+        $changes = [
+            'hostname_status' => $cloud->hostnameStatus,
+            'ssl_status' => $cloud->sslStatus,
+            'origin_status' => $cloud->originStatus,
+            'operator_error' => null,
+            'checked_at' => now(),
+        ];
+
+        if ($cloud->dnsRecords !== null) {
+            $changes['dns_records'] = $cloud->dnsRecords;
+        }
+
+        // Losing readiness doesn't change who owns the hostname, so an active domain keeps resolving.
+        if ($domain->isActive()) {
+            $ready = $state === DomainState::Active;
+
+            $this->update($domain, $changes + [
+                'reason' => $ready ? null : DomainReason::NotReady,
+                'next_check_at' => $this->after(self::ACTIVE_INTERVAL),
+            ], $ready || $domain->reason !== null ? null : DomainNeedsAttention::class);
+
+            return;
+        }
+
+        $this->update($domain, $changes + ['state' => $state, 'reason' => $reason] + match ($state) {
+            DomainState::Active => ['activated_at' => now(), 'next_check_at' => $this->after(self::ACTIVE_INTERVAL)],
+            DomainState::NeedsAttention => ['next_check_at' => null],
+            default => ['next_check_at' => $this->after(self::PENDING_INTERVAL)],
+        }, match ($state) {
+            DomainState::Active => DomainActivated::class,
+            DomainState::NeedsAttention => DomainNeedsAttention::class,
+            default => null,
+        });
+    }
+
+    private function postpone(Domain $domain, Result $result): void
+    {
+        if ($result->action === Action::Operator) {
+            $this->stop($domain, $result);
+
+            return;
+        }
+
+        $this->update($domain, ['next_check_at' => $this->after(max(self::PENDING_INTERVAL, $result->retryAfter ?? 0))]);
+    }
+
+    private function stop(Domain $domain, Result $result): void
+    {
+        $this->update($domain, [
+            'operator_error' => $result->error,
+            'next_check_at' => $this->after(self::OPERATOR_INTERVAL),
+        ]);
+    }
+
+    private function environmentChanged(Domain $domain): bool
+    {
+        if ($domain->environment_id === $this->environment()) {
+            return false;
+        }
+
+        $this->update($domain, [
+            'operator_error' => OperatorError::EnvironmentMismatch,
+            'next_check_at' => $this->after(self::OPERATOR_INTERVAL),
+        ]);
+
+        return true;
+    }
+
+    private function environment(): string
+    {
+        return (string) $this->config->get('cloud-domains.environment');
+    }
+
+    /**
+     * @param  list<DomainState>  $states
+     * @return Builder<Domain>
+     */
+    private function due(array $states): Builder
+    {
+        return Domain::query()->whereIn('state', $states)->where('next_check_at', '<=', now());
+    }
+
+    private function after(int $seconds): Carbon
+    {
+        return Carbon::now()->addSeconds($seconds);
+    }
+
+    /**
+     * Change a domain, unless it changed since it was read.
+     *
+     * @param  array<string, mixed>  $changes
+     * @param  class-string|null  $event
+     */
+    private function update(Domain $domain, array $changes, ?string $event = null): bool
+    {
+        return $this->locked($domain, function (Domain $current) use ($domain, $changes, $event) {
+            $current->fill($changes)->save();
+
+            $domain->setRawAttributes($current->getAttributes(), true);
+
+            if ($event !== null) {
+                $this->events->dispatch(new $event($current));
+            }
+        });
+    }
+
+    /**
+     * Forget a domain, unless it changed since it was read.
+     */
+    private function drop(Domain $domain, bool $dispatch = true): bool
+    {
+        return $this->locked($domain, function (Domain $current) use ($dispatch) {
+            $current->delete();
+
+            if ($dispatch) {
+                $this->events->dispatch(new DomainRemoved($current->id, $current->hostname, $current->owner_type, $current->owner_id));
+            }
+        });
+    }
+
+    /**
+     * @param  Closure(Domain): void  $callback
+     */
+    private function locked(Domain $domain, Closure $callback): bool
+    {
+        return $domain->getConnection()->transaction(function () use ($domain, $callback) {
+            $current = Domain::query()->lockForUpdate()->find($domain->id);
+
+            if ($current === null || $current->state !== $domain->state || $current->attempt !== $domain->attempt) {
+                return false;
+            }
+
+            $callback($current);
+
+            return true;
+        }, attempts: 3);
+    }
+}
