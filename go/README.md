@@ -9,7 +9,7 @@ domain.DNSRecords // What your customer has to publish, once a job has created t
 ```
 
 > [!NOTE]
-> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. It follows the same tested flows as the PHP package, but hasn't run on Laravel Cloud yet.
+> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud.
 
 ## Requirements
 
