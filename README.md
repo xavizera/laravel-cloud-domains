@@ -8,7 +8,7 @@ $domain = $team->addCustomDomain('portal.example.com');
 $domain->dnsRecords(); // What your customer has to publish
 ```
 
-The package creates the domain on Laravel Cloud, shows your customer the DNS records that Cloud asks for, and follows the domain until it's ready. Your application then finds the right tenant for each request with one database query.
+The package creates the domain on Laravel Cloud, shows your customer the DNS records that Cloud asks for, and follows the domain until it's ready. Your application then finds the right tenant for each request in its own database, without calling Laravel Cloud.
 
 > [!NOTE]
 > This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud with all three packages.
@@ -93,6 +93,11 @@ try {
 
 The package doesn't know who may manage a team's domains, so authorize the user first.
 
+> [!WARNING]
+> Laravel Cloud checks that a domain points to your application, but it can't tell which of your tenants owns it. If you don't trust every tenant, verify who owns a domain yourself before you call `addCustomDomain`.
+
+[Read what can go wrong](#know-who-owns-a-domain) if you don't check.
+
 ### Show the DNS records
 
 ```blade
@@ -109,12 +114,12 @@ The package doesn't know who may manage a team's domains, so authorize the user 
 
 ### Know who owns a domain
 
-Laravel Cloud checks that a domain points to your application, but not which of your tenants it belongs to. The first tenant to add a domain holds it until they remove it, and other tenants get `HostnameUnavailable`. That means:
+The package leaves ownership checks to you. The first tenant to add a domain holds it until they remove it, and other tenants get `HostnameUnavailable`. That means:
 
 - A tenant can add a domain that isn't theirs. It won't connect unless its DNS points to your application, but its real owner can't add it until you remove it.
 - If a customer removes a domain but leaves its DNS record in place, another tenant can add it and serve their own site there. Ask customers to delete the record too.
 
-Reserve your own domains in the [configuration](#configuration). If your tenants don't trust each other, check who owns a domain before you add it.
+Reserve your own domains in the [configuration](#configuration).
 
 Domains that never connect also stay until someone removes them. You can clean them up on a schedule:
 
@@ -146,7 +151,9 @@ Domain::query()
 | --- | --- |
 | `SetupFailed` | Check the DNS records, then call `verify()` to start the setup again |
 | `HostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `verify()` |
-| `NotReady` | An active domain is no longer fully verified. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `remove()`, then add it again |
+| `NotReady` | Laravel Cloud reported that an active domain is no longer fully verified, or is gone. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `remove()`, then add it again |
+
+If Laravel Cloud can't be reached or gives no clear answer, nothing changes and the package tries again later.
 
 These events are dispatched as things change: `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved`.
 

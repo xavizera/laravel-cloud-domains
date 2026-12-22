@@ -87,7 +87,12 @@ async fn connect(team: &Team, hostname: &str) -> laravel::Result<Result<Domain, 
 
 A `HostnameError` is `Invalid`, `Reserved` or `Unavailable`. If a handler returns it with `?`, the response is a `422`.
 
-The package doesn't know who may manage a team's domains, so authorize the user first. It also doesn't check who owns a domain: the first team to add one holds it until they remove it. [Read what that means](https://github.com/xavizera/laravel-cloud-domains#know-who-owns-a-domain) before you let customers add domains.
+The package doesn't know who may manage a team's domains, so authorize the user first.
+
+> [!WARNING]
+> Laravel Cloud checks that a domain points to your application, but it can't tell which of your tenants owns it. If you don't trust every tenant, verify who owns a domain yourself before you call `add_custom_domain`.
+
+The first team to add a domain holds it until they remove it. [Read what can go wrong](https://github.com/xavizera/laravel-cloud-domains#know-who-owns-a-domain) if you don't check.
 
 ### Show the DNS records
 
@@ -118,7 +123,7 @@ domain.verify().await?;
 | --- | --- |
 | `Reason::SetupFailed` | Check the DNS records, then call `verify` to start the setup again |
 | `Reason::HostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `verify` |
-| `Reason::NotReady` | An active domain is no longer fully verified. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `remove`, then add it again |
+| `Reason::NotReady` | Laravel Cloud reported that an active domain is no longer fully verified, or is gone. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `remove`, then add it again |
 
 Listen for `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved` to follow changes:
 

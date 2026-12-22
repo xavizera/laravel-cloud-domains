@@ -71,7 +71,12 @@ case err != nil:
 }
 ```
 
-The package doesn't know who may manage a team's domains, so authorize the user first. It also doesn't check who owns a domain: the first team to add one holds it until they remove it. [Read what that means](../README.md#know-who-owns-a-domain) before you let customers add domains.
+The package doesn't know who may manage a team's domains, so authorize the user first.
+
+> [!WARNING]
+> Laravel Cloud checks that a domain points to your application, but it can't tell which of your tenants owns it. If you don't trust every tenant, verify who owns a domain yourself before you call `Add`.
+
+The first team to add a domain holds it until they remove it. [Read what can go wrong](../README.md#know-who-owns-a-domain) if you don't check.
 
 ### Show the DNS records
 
@@ -100,7 +105,7 @@ err := clouddomains.Verify(ctx, domain)
 | --- | --- |
 | `ReasonSetupFailed` | Check the DNS records, then call `Verify` to start the setup again |
 | `ReasonHostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `Verify` |
-| `ReasonNotReady` | An active domain is no longer fully verified. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `Remove`, then add it again |
+| `ReasonNotReady` | Laravel Cloud reported that an active domain is no longer fully verified, or is gone. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `Remove`, then add it again |
 
 Listen for `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved` to follow changes.
 
