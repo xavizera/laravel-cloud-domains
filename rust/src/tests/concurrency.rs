@@ -12,9 +12,9 @@ use tokio::sync::Barrier;
 use tokio::task::{JoinSet, block_in_place};
 
 use super::{add, cloud_answer, configure, database_url, fixture, new_team, test_app, work};
-use crate::events::DomainActivated;
+use crate::events::{DomainActivated, DomainNeedsAttention};
 use crate::lifecycle::CloudDomains;
-use crate::{Domain, HostnameError, State};
+use crate::{Domain, HostnameError, Reason, State};
 
 /// Runs a change in the middle of a request, as another worker would.
 fn meanwhile(change: impl Future<Output = laravel::Result<()>>) {
@@ -115,6 +115,41 @@ async fn a_removal_during_a_poll_wins() -> laravel::Result<()> {
         assert_eq!(domain.state, State::Removing);
         events.assert_not_dispatched::<DomainActivated>();
         http.assert_sent_count(1);
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_poll_does_not_report_the_same_loss_of_readiness_twice() -> laravel::Result<()> {
+    if !has_fixtures() {
+        return Ok(());
+    }
+    let app = test_app();
+
+    app.scope(async || {
+        let mut domain = add(&new_team().await?).await?;
+        update!(domain {
+            state: State::Active,
+            cloud_id: cloud_id("domain-verified")
+        })
+        .await?;
+        let events = event::fake();
+        let _http = client::fake().with("*", move |_: &Request| {
+            let mut other = domain.clone();
+            meanwhile(async move {
+                update!(other {
+                    reason: Reason::NotReady
+                })
+                .await
+            });
+
+            cloud_answer("list-origin-lost")
+        });
+
+        CloudDomains::resolve().await?.poll().await?;
+        events.assert_not_dispatched::<DomainNeedsAttention>();
 
         Ok(())
     })

@@ -569,7 +569,8 @@ class DomainLifecycle
         return $domain->getConnection()->transaction(function () use ($domain, $callback) {
             $current = Domain::query()->lockForUpdate()->find($domain->id);
 
-            if ($current === null || $current->state !== $domain->state || $current->attempt !== $domain->attempt) {
+            if ($current === null || $current->state !== $domain->state || $current->attempt !== $domain->attempt
+                || $current->reason !== $domain->reason) {
                 return false;
             }
 

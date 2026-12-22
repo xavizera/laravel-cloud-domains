@@ -684,7 +684,9 @@ impl CloudDomains {
 async fn lock_unchanged(domain: &Domain) -> laravel::Result<Option<Domain>> {
     let current = Domain::query().lock_for_update().find(domain.id).await?;
 
-    Ok(current.filter(|current| current.state == domain.state && current.attempt == domain.attempt))
+    Ok(current.filter(|current| {
+        current.state == domain.state && current.attempt == domain.attempt && current.reason == domain.reason
+    }))
 }
 
 fn due(states: &[State]) -> Builder<Domain> {

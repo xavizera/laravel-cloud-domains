@@ -637,6 +637,10 @@ func locked(ctx context.Context, domain *Domain, change func(ctx context.Context
 		if current.State != domain.State || current.Attempt != domain.Attempt {
 			return nil
 		}
+		// An active domain can lose or regain readiness without changing state.
+		if current.IsActive() && (current.Reason == nil) != (domain.Reason == nil) {
+			return nil
+		}
 		ok = true
 
 		return change(ctx, &current)

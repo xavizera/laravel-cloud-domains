@@ -71,6 +71,22 @@ func TestARemovalDuringAPollWins(t *testing.T) {
 	events.AssertNothingDispatched()
 }
 
+func TestAnOldPollDoesNotReportTheSameLossOfReadinessTwice(t *testing.T) {
+	client := newApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	must(t, model.Update(ctx, domain, db.Values{"state": clouddomains.StateActive, "cloud_id": cloudID(t, "domain-verified")}))
+	events := eventtest.New(client, eventtest.Only(clouddomains.DomainNeedsAttention{}))
+	httpclienttest.New(client).Respond("*", httpclienttest.AnswerFunc(func(*httpclienttest.Request) httpclienttest.Answer {
+		must(t, model.Update(ctx, domain, db.Values{"reason": clouddomains.ReasonNotReady}))
+
+		return cloudAnswer(t, "list-origin-lost")
+	}))
+
+	must(t, clouddomains.Poll(ctx))
+	events.AssertNothingDispatched()
+}
+
 func TestAnOldPollCannotTouchARestartedSetup(t *testing.T) {
 	client := newApp(t)
 	ctx := client.Context()
