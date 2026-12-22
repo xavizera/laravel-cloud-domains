@@ -90,10 +90,12 @@ func (c *CloudDomains) requestCheck(ctx context.Context, domain *Domain) error {
 }
 
 func (c *CloudDomains) requestRemoval(ctx context.Context, domain *Domain) error {
-	// Another worker may change the state between the read and the write, and
-	// removal must still win.
-	for {
-		current, err := model.Find[Domain](db.Writer(ctx), domain.ID)
+	found := false
+	err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {
+		// The lock keeps other workers from changing the state before the
+		// write, because removal must win.
+		current, err := model.Query[Domain]().LockForUpdate().Find(ctx, domain.ID)
+		found = err == nil
 		if db.IsNotFound(err) {
 			return nil
 		}
@@ -105,20 +107,22 @@ func (c *CloudDomains) requestRemoval(ctx context.Context, domain *Domain) error
 		if current.IsActive() {
 			announce = deactivated
 		}
-		removing, err := c.update(ctx, &current, db.Values{
+		if _, err := c.update(ctx, &current, db.Values{
 			"state":         StateRemoving,
 			"reason":        nil,
 			"next_check_at": date.Now(ctx),
-		}, announce)
-		if err != nil {
+		}, announce); err != nil {
 			return err
 		}
-		if removing {
-			replace(domain, current)
+		replace(domain, current)
 
-			return c.dispatch(ctx, processDomain{DomainID: domain.ID.String()})
-		}
+		return nil
+	})
+	if err != nil || !found {
+		return err
 	}
+
+	return c.dispatch(ctx, processDomain{DomainID: domain.ID.String()})
 }
 
 // process takes the next step of a domain that is waiting for this package.

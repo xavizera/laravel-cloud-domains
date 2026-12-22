@@ -135,6 +135,37 @@ final class ConcurrencyTest extends TestCase
         $this->assertSame(1, Domain::query()->count());
     }
 
+    /**
+     * On MySQL, a transaction keeps reading rows as they were when it started.
+     */
+    #[Test]
+    public function a_removal_inside_a_transaction_sees_other_changes(): void
+    {
+        $driver = DB::connection()->getDriverName();
+
+        if ($driver === 'sqlite') {
+            $this->markTestSkipped('Needs MySQL, MariaDB or PostgreSQL.');
+        }
+
+        config(['database.connections.other' => DB::connection()->getConfig()]);
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+
+        if ($driver === 'mariadb') {
+            // MariaDB can refuse to lock a changed row. MySQL never does.
+            DB::statement('set session innodb_snapshot_isolation = off');
+        }
+
+        DB::transaction(function () use ($domain) {
+            Domain::query()->findOrFail($domain->id);
+            DB::connection('other')->table('cloud_domains')->where('id', $domain->id)->update(['state' => 'active']);
+
+            $domain->remove();
+        });
+
+        DB::purge('other');
+        $this->assertSame(DomainState::Removing, $domain->refresh()->state);
+    }
+
     private function lifecycle(): DomainLifecycle
     {
         return $this->app->make(DomainLifecycle::class);

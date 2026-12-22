@@ -1,6 +1,7 @@
 package clouddomains_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -166,6 +167,34 @@ func TestParallelWorkersMakeOneAttempt(t *testing.T) {
 	}
 	client.Refresh(domain)
 	equal(t, "state", domain.State, clouddomains.StatePendingDNS)
+}
+
+// On MySQL, a transaction keeps reading rows as they were when it started. The
+// removal has to see the change anyway.
+func TestARemovalInsideATransactionSeesOtherChanges(t *testing.T) {
+	client := newSharedApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+
+	must(t, db.Transaction(ctx, func(tx context.Context) error {
+		if strings.HasPrefix(databaseURL(), "mariadb") {
+			// MariaDB can refuse to lock a changed row. MySQL never does.
+			if _, err := db.Exec(tx, "set session innodb_snapshot_isolation = off"); err != nil {
+				return err
+			}
+		}
+		if _, err := model.Find[clouddomains.Domain](tx, domain.ID); err != nil {
+			return err
+		}
+		if _, err := model.Query[clouddomains.Domain]().WhereEq("id", domain.ID).Update(ctx, db.Values{"state": clouddomains.StateActive}); err != nil {
+			return err
+		}
+
+		return clouddomains.Remove(tx, domain)
+	}))
+
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateRemoving)
 }
 
 // newSharedApp commits for real, so that several connections see each other's

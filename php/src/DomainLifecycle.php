@@ -92,20 +92,24 @@ class DomainLifecycle
 
     public function requestRemoval(Domain $domain): void
     {
-        // Another worker may change the state between the read and the write, and removal must still win.
-        do {
-            $current = Domain::query()->find($domain->id);
+        $current = $domain->getConnection()->transaction(function () use ($domain) {
+            // The lock keeps other workers from changing the state before the write, because removal must win.
+            $current = Domain::query()->lockForUpdate()->find($domain->id);
 
-            if ($current === null) {
-                return;
+            if ($current !== null) {
+                $this->update($current, [
+                    'state' => DomainState::Removing,
+                    'reason' => null,
+                    'next_check_at' => now(),
+                ], $current->isActive() ? DomainDeactivated::class : null);
             }
 
-            $removing = $this->update($current, [
-                'state' => DomainState::Removing,
-                'reason' => null,
-                'next_check_at' => now(),
-            ], $current->isActive() ? DomainDeactivated::class : null);
-        } while (! $removing);
+            return $current;
+        }, attempts: 3);
+
+        if ($current === null) {
+            return;
+        }
 
         $domain->setRawAttributes($current->getAttributes(), true);
 
