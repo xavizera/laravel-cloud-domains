@@ -205,13 +205,26 @@ final class DomainTest extends TestCase
     }
 
     #[Test]
-    public function a_missing_environment_is_reported_when_adding(): void
+    #[DataProvider('settings')]
+    public function missing_configuration_is_reported_before_anything_is_saved(string $setting): void
     {
-        config(['cloud-domains.environment' => null]);
+        config([$setting => null]);
 
-        $this->expectException(MissingConfiguration::class);
+        try {
+            $this->team()->addCustomDomain('portal.example.com');
+            $this->fail('The domain was added.');
+        } catch (MissingConfiguration) {
+            $this->assertSame([0, 0], [DB::table('cloud_domains')->count(), DB::table('jobs')->count()]);
+        }
+    }
 
-        $this->team()->addCustomDomain('portal.example.com');
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function settings(): iterable
+    {
+        yield 'token' => ['cloud-domains.token'];
+        yield 'environment' => ['cloud-domains.environment'];
     }
 
     #[Test]

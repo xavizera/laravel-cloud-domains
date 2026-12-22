@@ -29,6 +29,10 @@ class DomainManager
             throw MissingConfiguration::environment();
         }
 
+        if (blank($this->config->get('cloud-domains.token'))) {
+            throw MissingConfiguration::token();
+        }
+
         $domain = Domain::query()->createOrFirst(['hostname' => $hostname], [
             'owner_type' => $owner->getMorphClass(),
             'owner_id' => $owner->getKey(),
