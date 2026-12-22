@@ -20,7 +20,7 @@ domain.DNSRecords // What your customer has to publish, once a job has created t
 ## Installation
 
 ```bash
-go get github.com/xavizera/laravel-cloud-domains/go@main
+go get github.com/xavizera/laravel-cloud-domains/go@v0.1.0
 ```
 
 The import path ends in `/go`, so name the import. Add the package to `bootstrap/app.go`, and list the models that own domains in `Morphs`:

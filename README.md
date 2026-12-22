@@ -13,11 +13,11 @@ The package creates the domain on Laravel Cloud, shows your customer the DNS rec
 > [!NOTE]
 > This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud with all three packages.
 
-| Language | Status |
+| Language | Guide |
 | --- | --- |
-| Laravel (PHP) | In development, documented below |
-| Laravel Go | In development, see [its guide](go/README.md) |
-| Laravel Rust | In development, see [its guide](rust/README.md) |
+| Laravel (PHP) | Below |
+| Laravel Go | [Laravel Go](go/README.md) |
+| Laravel Rust | [Laravel Rust](rust/README.md) |
 
 ## Requirements
 
@@ -27,11 +27,11 @@ The package creates the domain on Laravel Cloud, shows your customer the DNS rec
 
 ## Installation
 
-The package isn't on Packagist yet. Until the first release, add the repository to your `composer.json`:
+The package isn't on Packagist yet, so add the repository to your `composer.json` first:
 
 ```bash
 composer config repositories.cloud-domains vcs https://github.com/xavizera/laravel-cloud-domains
-composer require xavizera/laravel-cloud-domains:dev-main
+composer require xavizera/laravel-cloud-domains:^0.1
 ```
 
 Publish the migration and run it. If your tenants have UUID or ULID keys, change `morphs` in the migration first.
