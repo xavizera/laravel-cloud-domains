@@ -13,7 +13,7 @@ domain.DNSRecords // What your customer has to publish, once a job has created t
 
 ## Requirements
 
-- Go 1.27 and Laravel Go 0.4
+- Go 1.27 and Laravel Go 0.5
 - An application on Laravel Cloud, with the scheduler running, and a queue worker or a [managed queue](https://laravel.com/cloud/docs/queues)
 - MySQL, MariaDB, PostgreSQL or SQLite
 

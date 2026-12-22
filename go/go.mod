@@ -2,7 +2,7 @@ module github.com/xavizera/laravel-cloud-domains/go
 
 go 1.27
 
-require go.laravel.com v0.4.0
+require go.laravel.com v0.5.0
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
