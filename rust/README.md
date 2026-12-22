@@ -20,7 +20,7 @@ domain.dns_records(); // What your customer has to publish, once a job has creat
 ## Installation
 
 ```bash
-cargo add laravel-cloud-domains --git https://github.com/xavizera/laravel-cloud-domains --tag rust/v0.1.0
+cargo add laravel-cloud-domains
 ```
 
 Add the service provider to `src/app.rs`:
