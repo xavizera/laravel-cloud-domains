@@ -22,7 +22,7 @@ The package creates the domain on Laravel Cloud, shows your customer the DNS rec
 ## Requirements
 
 - PHP 8.3 or newer, and Laravel 12 or 13
-- An application on Laravel Cloud, with a queue worker and the scheduler running
+- An application on Laravel Cloud, with the scheduler running, and a queue worker or a [managed queue](https://laravel.com/cloud/docs/queues)
 - MySQL, MariaDB, PostgreSQL or SQLite
 
 ## Installation
