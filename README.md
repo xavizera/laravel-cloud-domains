@@ -27,11 +27,8 @@ The package creates the domain on Laravel Cloud, shows your customer the DNS rec
 
 ## Installation
 
-The package isn't on Packagist yet, so add the repository to your `composer.json` first:
-
 ```bash
-composer config repositories.cloud-domains vcs https://github.com/xavizera/laravel-cloud-domains
-composer require xavizera/laravel-cloud-domains:^0.1
+composer require xavizera/laravel-cloud-domains
 ```
 
 Publish the migration and run it. If your tenants have UUID or ULID keys, change `morphs` in the migration first.
