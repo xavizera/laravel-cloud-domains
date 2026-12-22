@@ -306,6 +306,27 @@ func TestAListThatExceedsThePageLimitNeedsOperatorAttention(t *testing.T) {
 	client.Command("cloud-domains:status").AssertFailed().AssertOutputContains("100 pages")
 }
 
+func TestAPartialListCannotConfirmRemoval(t *testing.T) {
+	client := newApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	must(t, model.Update(ctx, domain, db.Values{"state": clouddomains.StateRemoving, "cloud_id": "domain-1"}))
+	fake := httpclienttest.New(client)
+	fake.Respond("*/domains/domain-1", httpclienttest.Status(404))
+	fake.Respond("*", httpclienttest.JSON(map[string]any{"data": []any{}, "links": map[string]any{"next": "more"}}))
+
+	must(t, clouddomains.Process(ctx, domain))
+
+	fake.AssertSent(func(req *httpclienttest.Request) bool { return req.Method == "DELETE" })
+	fake.AssertSentCount(101)
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateRemoving)
+	equal(t, "operator error", deref(domain.OperatorError), clouddomains.OperatorErrorPaginationLimitExceeded)
+	if _, err := clouddomains.Add(ctx, newTeam(t, client), domain.Hostname); !errors.Is(err, clouddomains.ErrHostnameUnavailable) {
+		t.Fatalf("got %v for a hostname still being removed", err)
+	}
+}
+
 func TestTheStatusCommandShowsProblemsToTheOperator(t *testing.T) {
 	client := newApp(t)
 	domain := add(t, client, newTeam(t, client), "portal.example.com")

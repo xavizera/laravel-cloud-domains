@@ -358,6 +358,33 @@ async fn a_list_that_exceeds_the_page_limit_needs_operator_attention(app: Applic
 }
 
 #[laravel::test(app = test_app)]
+async fn a_partial_list_cannot_confirm_removal(_app: Application) -> laravel::Result<()> {
+    let mut domain = add(&new_team().await?).await?;
+    update!(domain {
+        state: State::Removing,
+        cloud_id: "domain-1".to_owned()
+    })
+    .await?;
+    let http = client::fake()
+        .with("*/domains/domain-1", 404)
+        .with("*", json!({ "data": [], "links": { "next": "more" } }));
+
+    CloudDomains::resolve().await?.process(&mut domain).await?;
+
+    http.assert_sent(|request| request.method() == laravel::http::Method::DELETE);
+    http.assert_sent_count(101);
+    domain.refresh().await?;
+    assert_eq!(domain.state, State::Removing);
+    assert_eq!(domain.operator_error, Some(OperatorError::PaginationLimitExceeded));
+    assert_eq!(
+        hostname_error(add(&new_team().await?).await),
+        Some(HostnameError::Unavailable)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
 async fn the_status_command_shows_problems_to_the_operator(app: Application) -> laravel::Result<()> {
     let mut domain = add(&new_team().await?).await?;
 

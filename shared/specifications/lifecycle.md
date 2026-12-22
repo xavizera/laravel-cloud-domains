@@ -123,4 +123,5 @@ Return a domain only when a claim is `active`, its `hostname` equals the normali
 - Removal while a create request is in flight.
 - Overlapping polls reporting the same loss of readiness dispatch only one `DomainNeedsAttention`.
 - A list that ends on page 100 succeeds. A list with another page after that reports an operator error.
+- If a delete returns 404 and the confirmation list exceeds 100 pages, keep the claim in `removing` with `pagination_limit_exceeded`. The hostname remains taken.
 - A stale job for a claim whose hostname now belongs to a new claim.

@@ -286,6 +286,26 @@ final class DomainTest extends TestCase
     }
 
     #[Test]
+    public function a_partial_list_cannot_confirm_removal(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $domain->update(['state' => DomainState::Removing, 'cloud_id' => 'domain-1']);
+        Http::fake([
+            '*/domains/domain-1' => Http::response(status: 404),
+            '*' => Http::response(['data' => [], 'links' => ['next' => 'more']]),
+        ]);
+
+        $this->app->make(DomainLifecycle::class)->process($domain);
+
+        Http::assertSent(fn (Request $request) => $request->method() === 'DELETE');
+        Http::assertSentCount(101);
+        $this->assertSame(DomainState::Removing, $domain->refresh()->state);
+        $this->assertSame(OperatorError::PaginationLimitExceeded, $domain->operator_error);
+        $this->expectException(HostnameUnavailable::class);
+        $this->team()->addCustomDomain($domain->hostname);
+    }
+
+    #[Test]
     public function a_list_can_end_on_page_100(): void
     {
         Http::fake([
