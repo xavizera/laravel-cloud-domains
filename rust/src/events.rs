@@ -1,0 +1,43 @@
+//! The events that tell your application about changes. Listeners receive them after the change
+//! commits, once per change.
+
+use laravel::event::Event;
+use laravel::queue::Queueable;
+use laravel::str::Uuid;
+
+use crate::Domain;
+
+/// A domain is ready to serve its owner.
+#[derive(Event, Queueable)]
+pub struct DomainActivated {
+    /// The domain.
+    pub domain: Domain,
+}
+
+/// An active domain is being removed, and no longer resolves.
+#[derive(Event, Queueable)]
+pub struct DomainDeactivated {
+    /// The domain.
+    pub domain: Domain,
+}
+
+/// The setup of a domain failed, or an active domain is no longer fully verified. The domain's
+/// `reason` tells which.
+#[derive(Event, Queueable)]
+pub struct DomainNeedsAttention {
+    /// The domain.
+    pub domain: Domain,
+}
+
+/// A domain was removed and its hostname is free again. Its row no longer exists.
+#[derive(Event, Queueable)]
+pub struct DomainRemoved {
+    /// The ID that the domain had.
+    pub id: Uuid,
+    /// The hostname.
+    pub hostname: String,
+    /// The morph name of the owner's model.
+    pub owner_type: String,
+    /// The owner's key, as text.
+    pub owner_id: String,
+}

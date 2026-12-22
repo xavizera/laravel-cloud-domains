@@ -17,7 +17,7 @@ The package creates the domain on Laravel Cloud, shows your customer the DNS rec
 | --- | --- |
 | Laravel (PHP) | In development, documented below |
 | Laravel Go | In development, see [its guide](go/README.md) |
-| Laravel Rust | Planned |
+| Laravel Rust | In development, see [its guide](rust/README.md) |
 
 ## Requirements
 

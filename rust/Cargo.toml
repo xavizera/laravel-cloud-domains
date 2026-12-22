@@ -1,0 +1,36 @@
+[package]
+name = "laravel-cloud-domains"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Let your customers connect their own domains to your multi-tenant Laravel Rust application on Laravel Cloud."
+license = "MIT"
+repository = "https://github.com/xavizera/laravel-cloud-domains"
+readme = "README.md"
+keywords = ["laravel", "laravel-cloud", "custom-domains", "multi-tenancy", "saas"]
+categories = ["web-programming"]
+
+# Your application already enables its database driver, so it needs none of these. They let the
+# crate build on its own.
+[features]
+mysql = ["laravel-rust/database-mysql"]
+postgres = ["laravel-rust/database-postgres"]
+sqlite = ["laravel-rust/database-sqlite"]
+
+[dependencies]
+laravel-rust = { version = "0.4", default-features = false, features = ["database"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+laravel-rust = { version = "0.4", default-features = false, features = ["database-mysql", "database-postgres", "database-sqlite"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tracing = "0.1"
+
+[package.metadata.docs.rs]
+features = ["sqlite"]
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"

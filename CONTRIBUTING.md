@@ -7,6 +7,7 @@ Issues and pull requests are welcome. For a larger change, open an issue first s
 - `shared/` describes how every package behaves, with fixtures that their tests read.
 - `php/` is the Laravel package. Its `composer.json` is in the root because Composer needs it there.
 - `go/` is the Laravel Go package, a Go module of its own.
+- `rust/` is the Laravel Rust package, a crate of its own.
 
 To change behavior, change the specification and fixtures in `shared/` first, then the code.
 
@@ -41,6 +42,21 @@ To use a database server, name an empty database, because some tests drop every 
 
 ```bash
 TEST_DATABASE_URL=postgres://root@127.0.0.1/cloud_domains_test go test -race ./...
+```
+
+### Rust
+
+```bash
+cd rust
+cargo fmt --check
+cargo clippy --all-targets
+cargo test
+```
+
+`TEST_DATABASE_URL` works as it does for Go:
+
+```bash
+TEST_DATABASE_URL=postgres://root@127.0.0.1/cloud_domains_test cargo test
 ```
 
 Never put real tokens, customer domains or Laravel Cloud IDs in code, fixtures or issues.
