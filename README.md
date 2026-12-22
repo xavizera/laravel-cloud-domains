@@ -146,7 +146,7 @@ Domain::query()
 | --- | --- |
 | `SetupFailed` | Check the DNS records, then call `verify()` to start the setup again |
 | `HostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `verify()` |
-| `NotReady` | An active domain is no longer fully verified. It keeps resolving, but check its DNS records |
+| `NotReady` | An active domain is no longer fully verified. It keeps resolving, but check its DNS records. If someone deleted it on Laravel Cloud, call `remove()`, then add it again |
 
 These events are dispatched as things change: `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved`.
 
