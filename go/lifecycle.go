@@ -470,11 +470,9 @@ func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Do
 		changes["next_check_at"] = now.Add(activeInterval)
 		if state != StateActive {
 			changes["reason"] = ReasonNotReady
-			if domain.Reason == nil {
-				announce = needsAttention
-			}
+			announce = needsAttention
 		}
-		_, err := c.write(ctx, domain, changes, true, announce)
+		_, err := c.update(ctx, domain, changes, announce)
 
 		return err
 	}
@@ -584,16 +582,17 @@ func due(ctx context.Context, in []State) *model.Builder[Domain] {
 
 // update changes a domain, unless it changed since it was read.
 func (c *CloudDomains) update(ctx context.Context, domain *Domain, changes db.Values, announce ...newEvent) (bool, error) {
-	return c.write(ctx, domain, changes, false, announce...)
-}
-
-func (c *CloudDomains) write(ctx context.Context, domain *Domain, changes db.Values, checkReadiness bool, announce ...newEvent) (bool, error) {
 	var updated Domain
-	ok, err := locked(ctx, domain, checkReadiness, func(ctx context.Context, current *Domain) error {
+	ok, err := locked(ctx, domain, func(ctx context.Context, current *Domain) error {
+		wasNotReady := current.notReady()
 		if err := model.Update(ctx, current, changes); err != nil {
 			return err
 		}
 		updated = *current
+		if wasNotReady && updated.notReady() {
+			// This loss of readiness was already reported.
+			return nil
+		}
 		for _, newEvent := range announce {
 			if newEvent == nil {
 				continue
@@ -614,7 +613,7 @@ func (c *CloudDomains) write(ctx context.Context, domain *Domain, changes db.Val
 
 // drop forgets a domain, unless it changed since it was read.
 func (c *CloudDomains) drop(ctx context.Context, domain *Domain) error {
-	_, err := locked(ctx, domain, false, func(ctx context.Context, current *Domain) error {
+	_, err := locked(ctx, domain, func(ctx context.Context, current *Domain) error {
 		if err := model.Delete(ctx, current); err != nil {
 			return err
 		}
@@ -630,7 +629,7 @@ func (c *CloudDomains) drop(ctx context.Context, domain *Domain) error {
 	return err
 }
 
-func locked(ctx context.Context, domain *Domain, checkReadiness bool, change func(ctx context.Context, current *Domain) error) (bool, error) {
+func locked(ctx context.Context, domain *Domain, change func(ctx context.Context, current *Domain) error) (bool, error) {
 	ok := false
 	err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {
 		ok = false
@@ -642,9 +641,6 @@ func locked(ctx context.Context, domain *Domain, checkReadiness bool, change fun
 			return err
 		}
 		if current.State != domain.State || current.Attempt != domain.Attempt {
-			return nil
-		}
-		if checkReadiness && (current.Reason == nil) != (domain.Reason == nil) {
 			return nil
 		}
 		ok = true

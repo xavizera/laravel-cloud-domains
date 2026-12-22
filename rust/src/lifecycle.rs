@@ -534,7 +534,7 @@ impl CloudDomains {
             // Losing readiness doesn't change who holds the hostname, so an active domain keeps
             // resolving.
             let reason = (state != State::Active).then_some(Reason::NotReady);
-            let announce = if reason.is_some() && domain.reason.is_none() {
+            let announce = if reason.is_some() {
                 Announce::NeedsAttention
             } else {
                 Announce::Nothing
@@ -561,7 +561,7 @@ impl CloudDomains {
             (state, reason, activated_at, next_check_at, announce)
         };
 
-        self.write(domain, announce, domain.is_active(), |row| {
+        self.update(domain, announce, |row| {
             let row = row
                 .state(state)
                 .reason(reason)
@@ -620,30 +620,19 @@ impl CloudDomains {
     where
         F: Fn(DomainUpdate<'_>) -> DomainUpdate<'_> + Send + Sync,
     {
-        self.write(domain, announce, false, change).await
-    }
-
-    async fn write<F>(
-        &self,
-        domain: &mut Domain,
-        announce: Announce,
-        check_readiness: bool,
-        change: F,
-    ) -> laravel::Result<bool>
-    where
-        F: Fn(DomainUpdate<'_>) -> DomainUpdate<'_> + Send + Sync,
-    {
         let read = &*domain;
         let change = &change;
         let updated = db::transaction_with_attempts(3, async |_| {
             let Some(mut current) = lock_unchanged(read).await? else {
                 return Ok(None);
             };
-            if check_readiness && current.reason != read.reason {
-                return Ok(None);
-            }
+            let was_not_ready = current.reason == Some(Reason::NotReady);
             change(current.update()).await?;
-            announce.dispatch(&current).await?;
+
+            // Report a loss of readiness only once.
+            if !was_not_ready || current.reason != Some(Reason::NotReady) {
+                announce.dispatch(&current).await?;
+            }
 
             Ok(Some(current))
         })

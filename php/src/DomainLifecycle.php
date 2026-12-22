@@ -451,7 +451,7 @@ class DomainLifecycle
             $this->update($domain, $changes + [
                 'reason' => $ready ? null : DomainReason::NotReady,
                 'next_check_at' => $this->after(self::ACTIVE_INTERVAL),
-            ], $ready || $domain->reason !== null ? null : DomainNeedsAttention::class, checkReadiness: true);
+            ], $ready ? null : DomainNeedsAttention::class);
 
             return;
         }
@@ -536,17 +536,24 @@ class DomainLifecycle
      * @param  array<string, mixed>  $changes
      * @param  class-string|list<class-string>|null  $events
      */
-    private function update(Domain $domain, array $changes, string|array|null $events = null, bool $checkReadiness = false): bool
+    private function update(Domain $domain, array $changes, string|array|null $events = null): bool
     {
         return $this->locked($domain, function (Domain $current) use ($domain, $changes, $events) {
+            $wasNotReady = $current->reason === DomainReason::NotReady;
+
             $current->fill($changes)->save();
 
             $domain->setRawAttributes($current->getAttributes(), true);
 
+            // This loss of readiness was already reported.
+            if ($wasNotReady && $current->reason === DomainReason::NotReady) {
+                return;
+            }
+
             foreach ((array) $events as $event) {
                 $this->events->dispatch(new $event($current));
             }
-        }, $checkReadiness);
+        });
     }
 
     /**
@@ -564,13 +571,12 @@ class DomainLifecycle
     /**
      * @param  Closure(Domain): void  $callback
      */
-    private function locked(Domain $domain, Closure $callback, bool $checkReadiness = false): bool
+    private function locked(Domain $domain, Closure $callback): bool
     {
-        return $domain->getConnection()->transaction(function () use ($domain, $callback, $checkReadiness) {
+        return $domain->getConnection()->transaction(function () use ($domain, $callback) {
             $current = Domain::query()->lockForUpdate()->find($domain->id);
 
-            if ($current === null || $current->state !== $domain->state || $current->attempt !== $domain->attempt
-                || ($checkReadiness && $current->reason !== $domain->reason)) {
+            if ($current === null || $current->state !== $domain->state || $current->attempt !== $domain->attempt) {
                 return false;
             }
 

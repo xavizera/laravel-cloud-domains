@@ -108,6 +108,8 @@ func (Domain) TableName() string { return "cloud_domains" }
 // IsActive reports whether the domain may serve its owner.
 func (d *Domain) IsActive() bool { return d.State == StateActive }
 
+func (d *Domain) notReady() bool { return d.Reason != nil && *d.Reason == ReasonNotReady }
+
 func (d *Domain) pending() bool { return d.State == StatePendingDNS || d.State == StatePendingTLS }
 
 // DNSRecord is a record that the customer has to publish.
