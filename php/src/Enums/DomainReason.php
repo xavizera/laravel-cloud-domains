@@ -7,7 +7,7 @@ namespace Xavizera\CloudDomains\Enums;
  */
 enum DomainReason: string
 {
-    /** Another owner has proven this hostname, or Laravel Cloud refused it. */
+    /** Laravel Cloud refused the hostname, usually because it's connected elsewhere. */
     case HostnameUnavailable = 'hostname_unavailable';
 
     /** Laravel Cloud stopped trying to connect the domain. */

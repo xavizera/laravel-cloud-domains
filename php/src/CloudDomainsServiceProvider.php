@@ -9,16 +9,12 @@ use Illuminate\Support\ServiceProvider;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\Console\StatusCommand;
 use Xavizera\CloudDomains\Console\SyncCommand;
-use Xavizera\CloudDomains\Dns\AuthoritativeDnsResolver;
-use Xavizera\CloudDomains\Dns\DnsResolver;
 
 final class CloudDomainsServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/cloud-domains.php', 'cloud-domains');
-
-        $this->app->bindIf(DnsResolver::class, AuthoritativeDnsResolver::class);
 
         $this->app->bind(CloudClient::class, fn (Application $app) => new CloudClient(
             $app->make(Factory::class),

@@ -4,7 +4,6 @@ namespace Xavizera\CloudDomains\Enums;
 
 enum DomainState: string
 {
-    case AwaitingOwnership = 'awaiting_ownership';
     case Provisioning = 'provisioning';
     case PendingDns = 'pending_dns';
     case PendingTls = 'pending_tls';
@@ -29,6 +28,6 @@ enum DomainState: string
      */
     public static function processed(): array
     {
-        return [self::AwaitingOwnership, self::Provisioning, self::Removing];
+        return [self::Provisioning, self::Removing];
     }
 }

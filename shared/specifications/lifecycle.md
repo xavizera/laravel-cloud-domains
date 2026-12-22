@@ -6,21 +6,20 @@ A **claim** is one owner's request to use one hostname. It has a random ID that 
 
 | State | Meaning | Resolves |
 | --- | --- | --- |
-| `awaiting_ownership` | Waiting for our TXT record | No |
-| `provisioning` | Ownership proven, creating the domain on Cloud | No |
+| `provisioning` | Creating the domain on Cloud | No |
 | `pending_dns` | Waiting for the customer's origin record | No |
 | `pending_tls` | DNS is correct, waiting for the certificate | No |
 | `active` | Ready to serve | Yes |
 | `needs_attention` | Setup failed before the domain became active | No |
 | `removing` | Disabled, cleaning up on Cloud | No |
 
-A removed or expired claim is deleted from the table.
+A removed claim is deleted from the table.
 
 A claim may also have a `reason` that the customer can act on:
 
 | Reason | Meaning |
 | --- | --- |
-| `hostname_unavailable` | Another owner has proven this hostname, or Cloud refused it |
+| `hostname_unavailable` | Cloud refused the hostname, usually because it is connected elsewhere |
 | `setup_failed` | Cloud stopped trying to connect the domain |
 | `not_ready` | An active domain is no longer fully verified, or is missing from Cloud |
 
@@ -37,21 +36,11 @@ Problems only the operator can fix, such as an invalid token, are kept separatel
 ## Claiming
 
 1. Normalize and validate the hostname.
-2. If another owner has proven it, fail with `hostname_unavailable`. Never say who.
+2. If another owner has a claim for it, fail with `hostname_unavailable`. Never say who.
 3. If this owner already has a claim for it, return that claim. If that claim is being removed, fail with `hostname_unavailable` until the cleanup ends.
-4. Otherwise create a claim in `awaiting_ownership` with a new random token. Unproven claims do not reserve the hostname, so several owners may have one.
+4. Otherwise create a claim in `provisioning`, and queue its creation on Cloud. A unique index on the hostname decides races.
 
-## Proving ownership
-
-The customer publishes a TXT record at `_tenant-verify.<hostname>` with the claim's token. Any one matching TXT value is enough.
-
-Ask the domain's own nameservers first. Other resolvers may remember for 30 minutes or more that the record doesn't exist, so a customer who adds it after our first check would have to wait. Use TCP, because forged UDP answers could fake a proof, and contact only public addresses, because customers choose their nameservers. If that gives no value, ask the system's resolver, which also follows a CNAME.
-
-An A or CNAME record is never proof.
-
-When the token matches, set `proven_hostname` in the same write that changes the state. Its unique index decides races. The winner moves to `provisioning` and `OwnershipVerified` is dispatched. The loser stays in `awaiting_ownership` with `hostname_unavailable`.
-
-Unproven claims expire 48 hours after they were made.
+The first owner to add a hostname holds it until they remove it. We don't check who owns a hostname. Cloud checks that it points to the application, which doesn't show which tenant it belongs to.
 
 ## Provider statuses
 
@@ -64,13 +53,13 @@ Read `hostname_status`, `ssl_status` and `origin_status` in this order:
 
 A domain that is confirmed missing counts as `failed`.
 
-Once active, a claim stays active. If rule 1 stops matching, set `not_ready` and dispatch `DomainNeedsAttention` once. Clear the reason when all three are `verified` again. Losing readiness does not change who owns the hostname, so it keeps resolving.
+Once active, a claim stays active. If rule 1 stops matching, set `not_ready` and dispatch `DomainNeedsAttention` once. Clear the reason when all three are `verified` again. Losing readiness does not change who holds the hostname, so it keeps resolving.
 
 ## Retrying a failed setup
 
-We do not rely on a failed Cloud domain recovering. When the customer asks for a new check on a `setup_failed` claim, delete the Cloud domain, then create it again with a new idempotency key. Ownership stays proven. Never do this automatically: it would repeat forever for a customer who left.
+We do not rely on a failed Cloud domain recovering. When the customer asks for a new check on a `setup_failed` claim, delete the Cloud domain, then create it again with a new idempotency key. Never do this automatically: it would repeat forever for a customer who left.
 
-A `hostname_unavailable` claim that owns the hostname tries the create again.
+A `hostname_unavailable` claim tries the create again.
 
 ## Removing
 
@@ -80,7 +69,7 @@ A `hostname_unavailable` claim that owns the hostname tries the create again.
 4. Delete the Cloud domain by ID. Never find it by hostname.
 5. Once Cloud confirms, delete the claim and dispatch `DomainRemoved`.
 
-Until step 5 a proven hostname stays taken.
+Until step 5 the hostname stays taken.
 
 ## Creates with an unknown result
 
@@ -91,7 +80,7 @@ A create that timed out, or got a 5xx, may have succeeded. `create_sent_at` reco
 
 ## Resolving
 
-Return a domain only when a claim is `active`, its `proven_hostname` equals the normalized request host, and its owner exists. Read only the local database.
+Return a domain only when a claim is `active`, its `hostname` equals the normalized request host, and its owner exists. Read only the local database.
 
 ## Rules for jobs
 
@@ -104,7 +93,7 @@ Return a domain only when a claim is `active`, its `proven_hostname` equals the 
 
 | Work | Interval |
 | --- | --- |
-| `awaiting_ownership`, `provisioning`, `pending_dns`, `pending_tls`, `removing` | 5 minutes |
+| `provisioning`, `pending_dns`, `pending_tls`, `removing` | 5 minutes |
 | `active` | 24 hours |
 | `needs_attention` | Only when asked |
 | After an operator error | 60 minutes |
@@ -112,6 +101,6 @@ Return a domain only when a claim is `active`, its `proven_hostname` equals the 
 
 ## Tested by each package, not by scenarios
 
-- Two workers proving the same hostname at the same time.
+- Several owners adding the same hostname at the same time.
 - Removal while a create request is in flight.
 - A stale job for a claim whose hostname now belongs to a new claim.

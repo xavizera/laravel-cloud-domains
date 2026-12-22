@@ -6,13 +6,11 @@ use Closure;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Xavizera\CloudDomains\Cloud\Action;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\Cloud\CloudDomain;
 use Xavizera\CloudDomains\Cloud\Result;
-use Xavizera\CloudDomains\Dns\DnsResolver;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Enums\OperatorError;
@@ -20,7 +18,6 @@ use Xavizera\CloudDomains\Events\DomainActivated;
 use Xavizera\CloudDomains\Events\DomainDeactivated;
 use Xavizera\CloudDomains\Events\DomainNeedsAttention;
 use Xavizera\CloudDomains\Events\DomainRemoved;
-use Xavizera\CloudDomains\Events\OwnershipVerified;
 use Xavizera\CloudDomains\Jobs\PollDomains;
 use Xavizera\CloudDomains\Jobs\ProcessDomain;
 use Xavizera\CloudDomains\Jobs\RefreshDomain;
@@ -49,7 +46,6 @@ class DomainLifecycle
 
     public function __construct(
         private readonly CloudClient $cloud,
-        private readonly DnsResolver $dns,
         private readonly Dispatcher $events,
         private readonly Repository $config,
     ) {}
@@ -120,7 +116,6 @@ class DomainLifecycle
     public function process(Domain $domain): void
     {
         match ($domain->state) {
-            DomainState::AwaitingOwnership => $this->checkOwnership($domain),
             DomainState::Provisioning => $this->provision($domain),
             DomainState::Removing => $this->cleanUp($domain),
             default => null,
@@ -173,49 +168,6 @@ class DomainLifecycle
             $found = $list->findById((string) $domain->cloud_id);
 
             $found ? $this->apply($domain, $found) : $this->confirmMissing($domain);
-        }
-    }
-
-    private function checkOwnership(Domain $domain): void
-    {
-        if ($domain->expires_at !== null && ! $domain->expires_at->isFuture()) {
-            $this->drop($domain, dispatch: false);
-
-            return;
-        }
-
-        if ($this->environmentChanged($domain)) {
-            return;
-        }
-
-        if (! in_array($domain->token, $this->dns->txt($domain->challengeName()), true)) {
-            $this->update($domain, ['next_check_at' => $this->after(self::PENDING_INTERVAL), 'checked_at' => now(), 'operator_error' => null]);
-
-            return;
-        }
-
-        try {
-            $proven = $this->update($domain, [
-                'state' => DomainState::Provisioning,
-                'proven_hostname' => $domain->hostname,
-                'reason' => null,
-                'operator_error' => null,
-                'verified_at' => now(),
-                'checked_at' => now(),
-                'expires_at' => null,
-            ], OwnershipVerified::class);
-        } catch (UniqueConstraintViolationException) {
-            $this->update($domain, [
-                'reason' => DomainReason::HostnameUnavailable,
-                'next_check_at' => $this->after(self::PENDING_INTERVAL),
-                'checked_at' => now(),
-            ]);
-
-            return;
-        }
-
-        if ($proven) {
-            $this->provision($domain);
         }
     }
 
@@ -469,7 +421,7 @@ class DomainLifecycle
             $changes['dns_records'] = $cloud->dnsRecords;
         }
 
-        // Losing readiness doesn't change who owns the hostname, so an active domain keeps resolving.
+        // Losing readiness doesn't change who holds the hostname, so an active domain keeps resolving.
         if ($domain->isActive()) {
             $ready = $state === DomainState::Active;
 
@@ -566,14 +518,12 @@ class DomainLifecycle
     /**
      * Forget a domain, unless it changed since it was read.
      */
-    private function drop(Domain $domain, bool $dispatch = true): bool
+    private function drop(Domain $domain): bool
     {
-        return $this->locked($domain, function (Domain $current) use ($dispatch) {
+        return $this->locked($domain, function (Domain $current) {
             $current->delete();
 
-            if ($dispatch) {
-                $this->events->dispatch(new DomainRemoved($current->id, $current->hostname, $current->owner_type, $current->owner_id));
-            }
+            $this->events->dispatch(new DomainRemoved($current->id, $current->hostname, $current->owner_type, $current->owner_id));
         });
     }
 

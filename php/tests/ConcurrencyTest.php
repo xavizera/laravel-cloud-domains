@@ -9,13 +9,11 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
 use Throwable;
-use Xavizera\CloudDomains\Dns\DnsResolver;
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
-use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Events\DomainActivated;
-use Xavizera\CloudDomains\Testing\FakeDnsResolver;
+use Xavizera\CloudDomains\Exceptions\HostnameUnavailable;
 
 final class ConcurrencyTest extends TestCase
 {
@@ -24,7 +22,7 @@ final class ConcurrencyTest extends TestCase
     #[Test]
     public function a_removal_during_the_create_request_wins(): void
     {
-        $domain = $this->proven();
+        $domain = $this->team()->addCustomDomain('portal.example.com');
         $requests = [];
 
         Http::fake(function (Request $request) use ($domain, &$requests) {
@@ -54,7 +52,7 @@ final class ConcurrencyTest extends TestCase
     #[Test]
     public function a_removal_during_a_poll_wins(): void
     {
-        $domain = $this->proven();
+        $domain = $this->team()->addCustomDomain('portal.example.com');
         $domain->update(['state' => DomainState::PendingDns, 'cloud_id' => self::fixture('cloud/domain-verified.json')['data']['id']]);
 
         Event::fake([DomainActivated::class]);
@@ -74,7 +72,7 @@ final class ConcurrencyTest extends TestCase
     public function an_old_poll_cannot_touch_a_restarted_setup(): void
     {
         $id = self::fixture('cloud/domain-failed.json')['data']['id'];
-        $domain = $this->proven();
+        $domain = $this->team()->addCustomDomain('portal.example.com');
         $domain->update(['state' => DomainState::PendingDns, 'cloud_id' => $id]);
 
         Http::fake(function () use ($domain) {
@@ -94,7 +92,7 @@ final class ConcurrencyTest extends TestCase
     {
         Http::fake(['*' => Http::response(self::fixture('cloud/domain-pending.json'))]);
 
-        $stale = $this->proven();
+        $stale = $this->team()->addCustomDomain('portal.example.com');
         Domain::query()->whereKey($stale->id)->delete();
 
         $new = $this->team()->addCustomDomain($stale->hostname);
@@ -107,47 +105,34 @@ final class ConcurrencyTest extends TestCase
     }
 
     #[Test]
-    public function parallel_workers_prove_a_hostname_only_once(): void
+    public function parallel_owners_get_a_hostname_only_once(): void
     {
-        $domains = [];
+        $teams = array_map(fn () => $this->team(), range(1, self::WORKERS));
 
-        for ($i = 0; $i < self::WORKERS; $i++) {
-            $domains[] = $this->team()->addCustomDomain('portal.example.com');
-        }
+        $this->parallel(function (int $worker) use ($teams) {
+            try {
+                $domain = $teams[$worker]->addCustomDomain('portal.example.com');
 
-        $this->parallel(function (int $worker) use ($domains) {
-            $dns = new FakeDnsResolver;
-            $dns->records[$domains[$worker]->challengeName()] = [$domains[$worker]->token];
-            $this->app->instance(DnsResolver::class, $dns);
-
-            Http::fake(['*' => Http::response(status: 503)]);
-
-            $this->lifecycle()->process($domains[$worker]);
+                $this->assertEquals($teams[$worker]->id, $domain->owner_id);
+            } catch (HostnameUnavailable) {
+                DB::table('teams')->where('id', $teams[$worker]->id)->update(['name' => 'refused']);
+            }
         });
 
-        $this->assertSame(1, Domain::query()->where('state', DomainState::Provisioning)->whereNotNull('proven_hostname')->count());
-        $this->assertSame(self::WORKERS - 1, Domain::query()
-            ->where('state', DomainState::AwaitingOwnership)
-            ->where('reason', DomainReason::HostnameUnavailable)
-            ->count());
+        $this->assertSame(1, Domain::query()->count());
+        $this->assertSame(1, DB::table('jobs')->count());
+        $this->assertSame(self::WORKERS - 1, DB::table('teams')->where('name', 'refused')->count());
+        $this->assertNull(DB::table('teams')->where('id', Domain::query()->value('owner_id'))->value('name'));
     }
 
     #[Test]
-    public function parallel_requests_make_one_claim_per_owner(): void
+    public function parallel_requests_make_one_domain_per_owner(): void
     {
         $team = $this->team();
 
         $this->parallel(fn () => $team->addCustomDomain('portal.example.com'));
 
         $this->assertSame(1, Domain::query()->count());
-    }
-
-    private function proven(): Domain
-    {
-        $domain = $this->team()->addCustomDomain('portal.example.com');
-        $domain->update(['state' => DomainState::Provisioning, 'proven_hostname' => $domain->hostname]);
-
-        return $domain;
     }
 
     private function lifecycle(): DomainLifecycle

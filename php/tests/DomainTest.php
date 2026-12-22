@@ -27,7 +27,7 @@ use Xavizera\CloudDomains\Http\Middleware\ResolveCustomDomain;
 final class DomainTest extends TestCase
 {
     #[Test]
-    public function a_domain_goes_from_claim_to_removal(): void
+    public function a_domain_goes_from_added_to_removed(): void
     {
         $fake = CloudDomains::fake();
         Event::fake([DomainActivated::class, DomainDeactivated::class, DomainRemoved::class]);
@@ -36,15 +36,12 @@ final class DomainTest extends TestCase
         $domain = $team->addCustomDomain('Portal.Example.com');
 
         $this->assertSame('portal.example.com', $domain->hostname);
-        $this->assertSame(DomainState::AwaitingOwnership, $domain->state);
-        $this->assertSame([
-            ['type' => 'TXT', 'name' => '_tenant-verify.portal.example.com', 'value' => $domain->token, 'purpose' => 'ownership'],
-        ], array_map(fn ($record) => $record->toArray(), $domain->dnsRecords()));
+        $this->assertSame(DomainState::Provisioning, $domain->state);
+        $this->assertSame([], $domain->dnsRecords());
         $this->assertTrue($team->customDomains->first()->is($domain));
 
-        $fake->verifyOwnership($domain);
+        $fake->provision($domain);
 
-        $this->assertTrue($domain->isVerified());
         $this->assertSame(DomainState::PendingDns, $domain->state);
         $this->assertSame('A', $domain->dnsRecords()[0]->type);
         $this->assertNull(CloudDomains::resolve('portal.example.com'));
@@ -104,20 +101,6 @@ final class DomainTest extends TestCase
     }
 
     #[Test]
-    public function an_expired_claim_never_passes_on_its_token(): void
-    {
-        $team = $this->team();
-        $old = $team->addCustomDomain('portal.example.com');
-
-        $this->travel(48)->hours();
-
-        $new = $team->addCustomDomain('portal.example.com');
-
-        $this->assertNotSame($old->id, $new->id);
-        $this->assertNotSame($old->token, $new->token);
-    }
-
-    #[Test]
     public function the_create_request_matches_the_specification(): void
     {
         Http::fake(['*' => Http::response(self::fixture('cloud/domain-pending.json'))]);
@@ -169,7 +152,7 @@ final class DomainTest extends TestCase
     {
         $this->freezeSecond();
 
-        CloudDomains::fake()->verifyOwnership($domain = $this->team()->addCustomDomain('portal.example.com'));
+        CloudDomains::fake()->provision($domain = $this->team()->addCustomDomain('portal.example.com'));
 
         $this->app->forgetInstance(CloudClient::class);
         Http::fake(['*' => Http::response(status: 429, headers: ['Retry-After' => '900'])]);
@@ -184,17 +167,14 @@ final class DomainTest extends TestCase
     public function secrets_stay_out_of_jobs_and_json(): void
     {
         $domain = $this->team()->addCustomDomain('portal.example.com');
-        $domain->verify();
 
         $payload = (string) DB::table('jobs')->value('payload');
 
         $this->assertStringContainsString($domain->id, $payload);
-        $this->assertStringNotContainsString($domain->token, $payload);
         $this->assertStringNotContainsString('secret-api-token', $payload);
 
         $domain->forceFill(['operator_error' => OperatorError::Unauthorized]);
 
-        $this->assertStringNotContainsString($domain->token, (string) json_encode($domain));
         $this->assertArrayNotHasKey('operator_error', $domain->toArray());
     }
 
@@ -250,20 +230,46 @@ final class DomainTest extends TestCase
     }
 
     #[Test]
-    public function only_the_first_owner_to_prove_a_hostname_gets_it(): void
+    public function the_first_owner_to_add_a_hostname_holds_it_until_removal(): void
     {
         $fake = CloudDomains::fake();
-        $first = $this->team()->addCustomDomain('portal.example.com');
-        $second = $this->team()->addCustomDomain('portal.example.com');
+        [$first, $second] = [$this->team(), $this->team()];
+        $domain = $first->addCustomDomain('portal.example.com');
 
-        $fake->verifyOwnership($second);
-        $fake->verifyOwnership($first);
+        $this->assertTrue($first->addCustomDomain('PORTAL.example.com')->is($domain));
+        $this->assertUnavailable(fn () => $second->addCustomDomain('portal.example.com'));
 
-        $this->assertTrue($second->isVerified());
-        $this->assertFalse($first->isVerified());
-        $this->assertSame(DomainReason::HostnameUnavailable, $first->reason);
+        $fake->provision($domain);
+        $domain->remove();
 
-        $this->expectException(HostnameUnavailable::class);
-        $this->team()->addCustomDomain('portal.example.com');
+        $this->assertUnavailable(fn () => $second->addCustomDomain('portal.example.com'));
+
+        $fake->finishRemoval($domain);
+
+        $this->assertEquals($second->id, $second->addCustomDomain('portal.example.com')->owner_id);
+    }
+
+    #[Test]
+    public function adding_a_domain_creates_it_without_waiting_for_the_sync(): void
+    {
+        CloudDomains::fake();
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+
+        $this->work();
+
+        $this->assertSame(['A'], array_column($domain->refresh()->dnsRecords(), 'type'));
+    }
+
+    private function assertUnavailable(callable $callback): void
+    {
+        try {
+            $callback();
+        } catch (HostnameUnavailable) {
+            $this->addToAssertionCount(1);
+
+            return;
+        }
+
+        $this->fail('The hostname was available.');
     }
 }

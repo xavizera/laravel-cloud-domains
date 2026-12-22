@@ -2,7 +2,7 @@
   "environment": "env-1",
   "scenarios": [
     {
-      "name": "a domain goes from claim to active",
+      "name": "a domain goes from added to active",
       "steps": [
         {
           "add": {
@@ -10,9 +10,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "publish": "a"
         },
         {
           "cloud": {
@@ -39,9 +36,7 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [
-              "OwnershipVerified"
-            ],
+            "events": [],
             "requests": [
               "create",
               "list"
@@ -117,154 +112,6 @@
       ]
     },
     {
-      "name": "nothing reaches Cloud without proof",
-      "steps": [
-        {
-          "add": {
-            "owner": "team:1",
-            "hostname": "portal.example.com",
-            "as": "a"
-          }
-        },
-        {
-          "sync": true
-        },
-        {
-          "travel": 5
-        },
-        {
-          "sync": true
-        },
-        {
-          "expect": {
-            "claims": {
-              "a": {
-                "state": "awaiting_ownership",
-                "reason": null,
-                "operator_error": null
-              }
-            },
-            "resolves_to": {
-              "portal.example.com": null
-            },
-            "events": [],
-            "requests": []
-          }
-        }
-      ]
-    },
-    {
-      "name": "an unproven claim expires after 48 hours",
-      "steps": [
-        {
-          "add": {
-            "owner": "team:1",
-            "hostname": "portal.example.com",
-            "as": "a"
-          }
-        },
-        {
-          "travel": 2875
-        },
-        {
-          "sync": true
-        },
-        {
-          "expect": {
-            "claims": {
-              "a": {
-                "state": "awaiting_ownership",
-                "reason": null,
-                "operator_error": null
-              }
-            },
-            "resolves_to": {
-              "portal.example.com": null
-            },
-            "events": [],
-            "requests": []
-          }
-        },
-        {
-          "travel": 5
-        },
-        {
-          "sync": true
-        },
-        {
-          "expect": {
-            "claims": {
-              "a": null
-            },
-            "resolves_to": {
-              "portal.example.com": null
-            },
-            "events": [],
-            "requests": []
-          }
-        }
-      ]
-    },
-    {
-      "name": "a new claim needs a new token",
-      "steps": [
-        {
-          "add": {
-            "owner": "team:1",
-            "hostname": "portal.example.com",
-            "as": "a"
-          }
-        },
-        {
-          "publish": "a"
-        },
-        {
-          "travel": 2880
-        },
-        {
-          "sync": true
-        },
-        {
-          "expect": {
-            "claims": {
-              "a": null
-            },
-            "resolves_to": {
-              "portal.example.com": null
-            },
-            "events": [],
-            "requests": []
-          }
-        },
-        {
-          "add": {
-            "owner": "team:1",
-            "hostname": "portal.example.com",
-            "as": "b"
-          }
-        },
-        {
-          "sync": true
-        },
-        {
-          "expect": {
-            "claims": {
-              "b": {
-                "state": "awaiting_ownership",
-                "reason": null,
-                "operator_error": null
-              }
-            },
-            "resolves_to": {
-              "portal.example.com": null
-            },
-            "events": [],
-            "requests": []
-          }
-        }
-      ]
-    },
-    {
       "name": "the same owner gets the same claim for case variants",
       "steps": [
         {
@@ -292,7 +139,7 @@
       ]
     },
     {
-      "name": "an unproven claim does not block the real owner",
+      "name": "only the first owner to add a hostname gets it",
       "steps": [
         {
           "add": {
@@ -300,149 +147,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "add": {
-            "owner": "team:2",
-            "hostname": "portal.example.com",
-            "as": "b"
-          }
-        },
-        {
-          "publish": "b"
-        },
-        {
-          "cloud": {
-            "create": [
-              "domain-pending"
-            ],
-            "list": [
-              "list-verified"
-            ]
-          }
-        },
-        {
-          "sync": true
-        },
-        {
-          "expect": {
-            "claims": {
-              "a": {
-                "state": "awaiting_ownership",
-                "reason": null,
-                "operator_error": null
-              },
-              "b": {
-                "state": "active",
-                "reason": null,
-                "operator_error": null
-              }
-            },
-            "resolves_to": {
-              "portal.example.com": "team:2"
-            },
-            "events": [
-              "OwnershipVerified",
-              "DomainActivated"
-            ],
-            "requests": [
-              "create",
-              "list"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "only the first owner to prove a hostname wins",
-      "steps": [
-        {
-          "add": {
-            "owner": "team:1",
-            "hostname": "portal.example.com",
-            "as": "a"
-          }
-        },
-        {
-          "add": {
-            "owner": "team:2",
-            "hostname": "portal.example.com",
-            "as": "b"
-          }
-        },
-        {
-          "publish": "a"
-        },
-        {
-          "publish": "b"
-        },
-        {
-          "cloud": {
-            "create": [
-              "domain-pending"
-            ],
-            "list": [
-              "list-pending"
-            ]
-          }
-        },
-        {
-          "sync": true
-        },
-        {
-          "expect": {
-            "claims": {
-              "a": {
-                "state": "pending_dns",
-                "reason": null,
-                "operator_error": null
-              },
-              "b": {
-                "state": "awaiting_ownership",
-                "reason": "hostname_unavailable",
-                "operator_error": null
-              }
-            },
-            "resolves_to": {
-              "portal.example.com": null
-            },
-            "events": [
-              "OwnershipVerified"
-            ],
-            "requests": [
-              "create",
-              "list"
-            ],
-            "keys": 1
-          }
-        }
-      ]
-    },
-    {
-      "name": "a proven hostname cannot be claimed by another owner",
-      "steps": [
-        {
-          "add": {
-            "owner": "team:1",
-            "hostname": "portal.example.com",
-            "as": "a"
-          }
-        },
-        {
-          "publish": "a"
-        },
-        {
-          "cloud": {
-            "create": [
-              "domain-pending"
-            ],
-            "list": [
-              "list-pending"
-            ]
-          }
-        },
-        {
-          "sync": true
         },
         {
           "add": {
@@ -462,9 +166,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "publish": "a"
         },
         {
           "cloud": {
@@ -492,7 +193,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -546,9 +246,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "domain-pending"
@@ -575,7 +272,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -596,9 +292,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "publish": "a"
         },
         {
           "cloud": {
@@ -622,9 +315,7 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [
-              "OwnershipVerified"
-            ],
+            "events": [],
             "requests": [
               "create"
             ],
@@ -680,9 +371,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "error-key-unavailable"
@@ -708,9 +396,7 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [
-              "OwnershipVerified"
-            ],
+            "events": [],
             "requests": [
               "create",
               "list",
@@ -730,9 +416,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "publish": "a"
         },
         {
           "cloud": {
@@ -756,9 +439,7 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [
-              "OwnershipVerified"
-            ],
+            "events": [],
             "requests": [
               "create"
             ]
@@ -917,9 +598,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               403
@@ -941,9 +619,7 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [
-              "OwnershipVerified"
-            ],
+            "events": [],
             "requests": [
               "create"
             ]
@@ -1020,9 +696,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "domain-pending"
@@ -1061,7 +734,6 @@
               "portal.example.com": null
             },
             "events": [
-              "OwnershipVerified",
               "DomainNeedsAttention"
             ],
             "requests": [
@@ -1145,9 +817,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "domain-pending"
@@ -1183,7 +852,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -1204,9 +872,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "publish": "a"
         },
         {
           "cloud": {
@@ -1243,9 +908,7 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [
-              "OwnershipVerified"
-            ],
+            "events": [],
             "requests": [
               "create",
               "list",
@@ -1264,9 +927,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "publish": "a"
         },
         {
           "cloud": {
@@ -1294,7 +954,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -1411,9 +1070,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "domain-pending"
@@ -1439,7 +1095,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -1498,9 +1153,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "domain-pending"
@@ -1526,7 +1178,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -1579,9 +1230,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "domain-pending"
@@ -1607,7 +1255,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -1693,7 +1340,7 @@
           "expect": {
             "claims": {
               "b": {
-                "state": "awaiting_ownership",
+                "state": "provisioning",
                 "reason": null,
                 "operator_error": null
               }
@@ -1716,9 +1363,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "publish": "a"
         },
         {
           "cloud": {
@@ -1746,7 +1390,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -1799,9 +1442,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "domain-pending"
@@ -1827,7 +1467,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -1873,7 +1512,7 @@
       ]
     },
     {
-      "name": "removing before proof sends nothing",
+      "name": "removing before the create sends nothing",
       "steps": [
         {
           "add": {
@@ -1912,9 +1551,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "timeout"
@@ -1946,7 +1582,6 @@
               "portal.example.com": null
             },
             "events": [
-              "OwnershipVerified",
               "DomainRemoved"
             ],
             "requests": [
@@ -1968,9 +1603,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "publish": "a"
         },
         {
           "cloud": {
@@ -2007,9 +1639,7 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [
-              "OwnershipVerified"
-            ],
+            "events": [],
             "requests": [
               "create",
               "list"
@@ -2058,9 +1688,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "domain-pending"
@@ -2086,7 +1713,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -2127,9 +1753,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "domain-pending"
@@ -2155,7 +1778,6 @@
               "portal.example.com": "team:1"
             },
             "events": [
-              "OwnershipVerified",
               "DomainActivated"
             ],
             "requests": [
@@ -2223,9 +1845,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               "timeout"
@@ -2260,9 +1879,7 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [
-              "OwnershipVerified"
-            ],
+            "events": [],
             "requests": [
               "create",
               "list"
@@ -2321,9 +1938,6 @@
           }
         },
         {
-          "publish": "a"
-        },
-        {
           "cloud": {
             "create": [
               403
@@ -2345,7 +1959,6 @@
               "portal.example.com": null
             },
             "events": [
-              "OwnershipVerified",
               "DomainRemoved"
             ],
             "requests": [
@@ -2364,9 +1977,6 @@
             "hostname": "portal.example.com",
             "as": "a"
           }
-        },
-        {
-          "publish": "a"
         },
         {
           "cloud": {
@@ -2423,7 +2033,7 @@
             "claims": {
               "a": null,
               "b": {
-                "state": "awaiting_ownership",
+                "state": "provisioning",
                 "reason": null,
                 "operator_error": null
               }
@@ -2432,7 +2042,6 @@
               "portal.example.com": null
             },
             "events": [
-              "OwnershipVerified",
               "DomainRemoved"
             ],
             "requests": [

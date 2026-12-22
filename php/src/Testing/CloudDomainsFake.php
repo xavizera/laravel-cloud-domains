@@ -4,19 +4,17 @@ namespace Xavizera\CloudDomains\Testing;
 
 use Illuminate\Contracts\Foundation\Application;
 use Xavizera\CloudDomains\Cloud\CloudClient;
-use Xavizera\CloudDomains\Dns\DnsResolver;
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
 use Xavizera\CloudDomains\Enums\DomainState;
 
 /**
- * Moves domains through their real lifecycle, against fake DNS and a fake Laravel Cloud.
+ * Moves domains through their real lifecycle, against a fake Laravel Cloud.
  */
 final class CloudDomainsFake
 {
     private function __construct(
         private readonly Application $app,
-        private readonly FakeDnsResolver $dns,
         private readonly FakeCloudClient $cloud,
     ) {}
 
@@ -25,9 +23,8 @@ final class CloudDomainsFake
      */
     public static function install(Application $app): self
     {
-        $fake = new self($app, new FakeDnsResolver, new FakeCloudClient);
+        $fake = new self($app, new FakeCloudClient);
 
-        $app->instance(DnsResolver::class, $fake->dns);
         $app->instance(CloudClient::class, $fake->cloud);
 
         $config = $app->make('config');
@@ -38,15 +35,13 @@ final class CloudDomainsFake
     }
 
     /**
-     * Publish the customer's TXT record, and check it.
+     * Create the domain on the fake Laravel Cloud, without running the queue.
      */
-    public function verifyOwnership(Domain $domain): Domain
+    public function provision(Domain $domain): Domain
     {
-        $this->dns->records[$domain->challengeName()][] = $domain->token;
-
         $domain->refresh();
 
-        if (in_array($domain->state, [DomainState::AwaitingOwnership, DomainState::Provisioning], true)) {
+        if ($domain->state === DomainState::Provisioning) {
             $this->lifecycle()->process($domain);
         }
 
@@ -54,7 +49,7 @@ final class CloudDomainsFake
     }
 
     /**
-     * Connect the domain, proving its ownership first if needed.
+     * Connect the domain, creating it first if needed.
      */
     public function activate(Domain $domain): Domain
     {
@@ -83,7 +78,7 @@ final class CloudDomainsFake
 
     private function report(Domain $domain, string $status): Domain
     {
-        $this->verifyOwnership($domain);
+        $this->provision($domain);
 
         if ($domain->cloud_id !== null) {
             $this->cloud->put($domain->cloud_id, $domain->hostname, $status);

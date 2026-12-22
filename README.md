@@ -8,7 +8,7 @@ $domain = $team->addCustomDomain('portal.example.com');
 $domain->dnsRecords(); // What your customer has to publish
 ```
 
-The package asks each customer to prove that they own their domain, creates it on Laravel Cloud, and follows it until it's ready. Your application then finds the right tenant for each request with one database query.
+The package creates the domain on Laravel Cloud, shows your customer the DNS records that Cloud asks for, and follows the domain until it's ready. Your application then finds the right tenant for each request with one database query.
 
 > [!NOTE]
 > This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud.
@@ -95,8 +95,6 @@ The package doesn't know who may manage a team's domains, so authorize the user 
 
 ### Show the DNS records
 
-Your customer publishes two records, one after the other: a TXT record that proves they own the domain, then an A record that points it to your application.
-
 ```blade
 @foreach ($domain->dnsRecords() as $record)
     <tr>
@@ -107,13 +105,34 @@ Your customer publishes two records, one after the other: a TXT record that prov
 @endforeach
 ```
 
-`dnsRecords()` returns what they need to publish now. The package checks every five minutes. Call `$domain->verify()` to check sooner, for example from a button.
+`dnsRecords()` returns the records that Laravel Cloud asks for, usually one A record. It's empty for a few seconds after you add a domain, while a job creates it there. The package checks every five minutes. Call `$domain->verify()` to check sooner, for example from a button.
+
+### Know who owns a domain
+
+Laravel Cloud checks that a domain points to your application, but not which of your tenants it belongs to. The first tenant to add a domain holds it until they remove it, and other tenants get `HostnameUnavailable`. That means:
+
+- A tenant can add a domain that isn't theirs. It won't connect unless its DNS points to your application, but its real owner can't add it until you remove it.
+- If a customer removes a domain but leaves its DNS record in place, another tenant can add it and serve their own site there. Ask customers to delete the record too.
+
+Reserve your own domains in the [configuration](#configuration). If your tenants don't trust each other, check who owns a domain before you add it.
+
+Domains that never connect also stay until someone removes them. You can clean them up on a schedule:
+
+```php
+use Xavizera\CloudDomains\Domain;
+use Xavizera\CloudDomains\Enums\DomainState;
+
+Domain::query()
+    ->where('state', DomainState::NeedsAttention)
+    ->where('updated_at', '<', now()->subWeek())
+    ->get()
+    ->each->remove();
+```
 
 ### Follow its progress
 
 | `$domain->state` | Meaning |
 | --- | --- |
-| `AwaitingOwnership` | Waiting for the TXT record |
 | `Provisioning` | Creating the domain on Laravel Cloud |
 | `PendingDns` | Waiting for the A record |
 | `PendingTls` | Waiting for the certificate |
@@ -129,9 +148,7 @@ Your customer publishes two records, one after the other: a TXT record that prov
 | `HostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `verify()` |
 | `NotReady` | An active domain is no longer fully verified. It keeps resolving, but check its DNS records |
 
-A domain that nobody proves is removed after 48 hours.
-
-These events are dispatched as things change: `OwnershipVerified`, `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved`.
+These events are dispatched as things change: `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved`.
 
 ### Find the tenant for a request
 
@@ -176,12 +193,11 @@ php artisan vendor:publish --tag=cloud-domains-config
 ```
 
 - **`reserved`:** hostnames your customers may not add, such as your own. The host of `APP_URL` and every `*.laravel.cloud` host are always reserved.
-- **`expires_after`:** how many hours a customer has to prove ownership.
 - **`database`** and **`queue`:** the connections to use. If each tenant has its own database, use your central one.
 
 ## Testing
 
-`CloudDomains::fake()` replaces DNS and Laravel Cloud, so your tests need no network or token:
+`CloudDomains::fake()` replaces Laravel Cloud, so your tests need no network or token:
 
 ```php
 $fake = CloudDomains::fake();
@@ -193,7 +209,7 @@ $fake->activate($domain);
 $this->get('https://portal.example.com')->assertOk();
 ```
 
-Use `verifyOwnership`, `activate`, `fail` and `finishRemoval` to move a domain along.
+Use `provision`, `activate`, `fail` and `finishRemoval` to move a domain along.
 
 ## Limitations
 

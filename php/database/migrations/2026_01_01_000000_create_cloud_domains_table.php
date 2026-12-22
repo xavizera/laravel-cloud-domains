@@ -19,9 +19,7 @@ return new class extends Migration
             // Use uuidMorphs or ulidMorphs if the models that own domains have UUID or ULID keys.
             $table->morphs('owner');
 
-            $table->string('hostname', 253);
-            $table->string('proven_hostname', 253)->nullable()->unique();
-            $table->string('token');
+            $table->string('hostname', 253)->unique();
             $table->string('state');
             $table->string('reason')->nullable();
             $table->string('operator_error')->nullable();
@@ -34,14 +32,10 @@ return new class extends Migration
             $table->string('ssl_status')->nullable();
             $table->string('origin_status')->nullable();
             $table->json('dns_records')->nullable();
-            $table->timestamp('verified_at')->nullable();
             $table->timestamp('activated_at')->nullable();
             $table->timestamp('checked_at')->nullable();
             $table->timestamp('next_check_at')->nullable()->index();
-            $table->timestamp('expires_at')->nullable();
             $table->timestamps();
-
-            $table->unique(['owner_type', 'owner_id', 'hostname']);
         });
     }
 

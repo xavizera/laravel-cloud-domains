@@ -9,8 +9,6 @@ use Xavizera\CloudDomains\Exceptions\InvalidHostname;
  */
 final class Hostname
 {
-    public const CHALLENGE_PREFIX = '_tenant-verify.';
-
     private const MAX_LENGTH = 253;
 
     /**
@@ -46,7 +44,7 @@ final class Hostname
             $hostname = substr($hostname, 0, -1);
         }
 
-        if (strlen(self::CHALLENGE_PREFIX.$hostname) > self::MAX_LENGTH) {
+        if (strlen($hostname) > self::MAX_LENGTH) {
             return null;
         }
 

@@ -4,18 +4,18 @@ namespace Xavizera\CloudDomains;
 
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Str;
 use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Exceptions\HostnameUnavailable;
 use Xavizera\CloudDomains\Exceptions\InvalidHostname;
 use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
+use Xavizera\CloudDomains\Jobs\ProcessDomain;
 
 class DomainManager
 {
     public function __construct(private readonly Repository $config) {}
 
     /**
-     * Claim a hostname for an owner, or return the claim that the owner already has.
+     * Add a hostname for an owner, or return it if the owner already has it. The first owner to add it holds it.
      *
      * @throws InvalidHostname
      * @throws HostnameUnavailable
@@ -29,34 +29,24 @@ class DomainManager
             throw MissingConfiguration::environment();
         }
 
-        $key = [
+        $domain = Domain::query()->createOrFirst(['hostname' => $hostname], [
             'owner_type' => $owner->getMorphClass(),
             'owner_id' => $owner->getKey(),
-            'hostname' => $hostname,
-        ];
-
-        $holder = Domain::query()->where('proven_hostname', $hostname)->first();
-
-        if ($holder && ($holder->owner_type !== $key['owner_type'] || (string) $holder->owner_id !== (string) $key['owner_id'])) {
-            throw new HostnameUnavailable;
-        }
-
-        // An expired claim must not hand its old token to a new one.
-        Domain::query()->where($key)
-            ->where('state', DomainState::AwaitingOwnership)
-            ->where('expires_at', '<=', now())
-            ->delete();
-
-        $domain = Domain::query()->createOrFirst($key, [
-            'token' => 'cloud-domains-'.Str::random(40),
-            'state' => DomainState::AwaitingOwnership,
+            'state' => DomainState::Provisioning,
             'environment_id' => $environment,
             'attempt' => 1,
             'next_check_at' => now(),
-            'expires_at' => now()->addHours($this->config->integer('cloud-domains.expires_after')),
         ]);
 
-        if ($domain->state === DomainState::Removing) {
+        if ($domain->wasRecentlyCreated) {
+            ProcessDomain::dispatch($domain->id)->afterCommit();
+
+            return $domain;
+        }
+
+        $owned = $domain->owner_type === $owner->getMorphClass() && (string) $domain->owner_id === (string) $owner->getKey();
+
+        if (! $owned || $domain->state === DomainState::Removing) {
             throw new HostnameUnavailable;
         }
 
@@ -76,7 +66,7 @@ class DomainManager
 
         $domain = Domain::query()
             ->with('owner')
-            ->where('proven_hostname', $hostname)
+            ->where('hostname', $hostname)
             ->where('state', DomainState::Active)
             ->first();
 

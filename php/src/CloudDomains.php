@@ -14,7 +14,7 @@ use Xavizera\CloudDomains\Testing\CloudDomainsFake;
 final class CloudDomains extends Facade
 {
     /**
-     * Replace DNS and Laravel Cloud with fakes, so tests need no network or credentials.
+     * Replace Laravel Cloud with a fake, so tests need no network or credentials.
      */
     public static function fake(): CloudDomainsFake
     {

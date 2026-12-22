@@ -9,11 +9,9 @@ use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Xavizera\CloudDomains\CloudDomains;
-use Xavizera\CloudDomains\Dns\DnsResolver;
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\Exceptions\HostnameUnavailable;
 use Xavizera\CloudDomains\Exceptions\InvalidHostname;
-use Xavizera\CloudDomains\Testing\FakeDnsResolver;
 use Xavizera\CloudDomains\Tests\Fixtures\Team;
 
 /**
@@ -39,8 +37,6 @@ final class ScenariosTest extends TestCase
     /** @var array<string, string> */
     private array $claims = [];
 
-    private FakeDnsResolver $dns;
-
     /**
      * @return iterable<string, array{list<array<string, mixed>>}>
      */
@@ -61,7 +57,6 @@ final class ScenariosTest extends TestCase
         config(['cloud-domains.environment' => self::fixture('scenarios.json')['environment']]);
 
         $this->travelTo('2026-01-01 00:00:00');
-        $this->app->instance(DnsResolver::class, $this->dns = new FakeDnsResolver);
 
         Http::preventStrayRequests();
         Http::fake(fn (Request $request) => $this->respond($request));
@@ -137,21 +132,6 @@ final class ScenariosTest extends TestCase
         }
 
         $this->assertSame($add['error'] ?? null, $error, $message);
-    }
-
-    private function stepPublish(string $claim): void
-    {
-        $record = $this->claim($claim)->dnsRecords()[0];
-
-        $this->dns->records[$record->name][] = $record->value;
-    }
-
-    private function stepUnpublish(string $claim): void
-    {
-        $domain = $this->claim($claim);
-        $name = '_tenant-verify.'.$domain->hostname;
-
-        $this->dns->records[$name] = array_values(array_diff($this->dns->records[$name] ?? [], [$domain->token]));
     }
 
     /**

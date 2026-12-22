@@ -24,7 +24,7 @@ trait HasCustomDomains
     }
 
     /**
-     * Claim a hostname for this model. Authorize the user before you call this.
+     * Add a hostname for this model. Authorize the user before you call this.
      *
      * @throws Exceptions\InvalidHostname
      * @throws Exceptions\HostnameUnavailable

@@ -18,12 +18,11 @@ To change behavior, change these files first, then each package.
 
 ## Running scenarios
 
-Each scenario starts with an empty database, a fixed clock, no DNS records and no Cloud responses. Its `steps` run in order:
+Each scenario starts with an empty database, a fixed clock and no Cloud responses. Its `steps` run in order:
 
 | Step | Meaning |
 | --- | --- |
-| `add` | An owner claims a hostname. `as` names the claim for later steps. `error` is the expected error code |
-| `publish` / `unpublish` | The claim's TXT record appears in, or disappears from, DNS |
+| `add` | An owner adds a hostname. The job this queues runs in the next step that runs jobs. `as` names the claim for later steps. `error` is the expected error code |
 | `cloud` | Queue responses, by operation: `create`, `list`, `get`, `verify`, `delete`. A value is a file in `fixtures/cloud/`, a status code, or `timeout`. A second value for the same operation answers the next request. A request with no queued response fails the test |
 | `sync` | Run the scheduled sync and every job it dispatches |
 | `verify` / `remove` | Call that method on the claim, and run the jobs it dispatches |
