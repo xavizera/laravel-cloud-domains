@@ -215,7 +215,7 @@ Use `provision`, `activate`, `fail` and `finishRemoval` to move a domain along.
 
 - Wildcard domains and `www` redirects aren't supported. Add `www.example.com` as its own domain.
 - Enter international domains in their `xn--` form.
-- The package learns about problems only from Laravel Cloud's API, which may not show every DNS or certificate problem of an active domain.
+- The package learns about problems only from Laravel Cloud's API. If a customer changes or deletes their DNS record after connecting, Laravel Cloud may still report the domain as verified, so it stays `Active` here.
 - Environments behind your own load balancer haven't been tested.
 
 ## Contributing
