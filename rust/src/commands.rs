@@ -14,12 +14,21 @@ async fn sync(domains: Inject<CloudDomains>) -> laravel::Result<()> {
 /// Show the state of your custom domains, and the problems that you need to fix.
 #[command("cloud-domains:status")]
 async fn status(config: Section<CloudDomainsConfig>, console: &mut Console) -> laravel::Result<u8> {
-    let or_missing = |value: &str, shown: &str| if value.is_empty() { "Missing" } else { shown }.to_owned();
+    let missing_token = config.token.trim().is_empty();
+    let missing_environment = config.environment.trim().is_empty();
     let mut rows = vec![
-        ["API token".to_owned(), or_missing(&config.token, "Set")],
+        [
+            "API token".to_owned(),
+            if missing_token { "Missing" } else { "Set" }.to_owned(),
+        ],
         [
             "Environment".to_owned(),
-            or_missing(&config.environment, &config.environment),
+            if missing_environment {
+                "Missing"
+            } else {
+                &config.environment
+            }
+            .to_owned(),
         ],
     ];
     for state in State::ALL {
@@ -31,7 +40,7 @@ async fn status(config: Section<CloudDomainsConfig>, console: &mut Console) -> l
     let problems = Domain::query().filter(Domain::operator_error.is_not_null());
     let total = problems.count().await?;
     if total == 0 {
-        return Ok(u8::from(config.token.is_empty() || config.environment.is_empty()));
+        return Ok(u8::from(missing_token || missing_environment));
     }
 
     let domains = problems.order_by(Domain::created_at.asc()).limit(50).get().await?;

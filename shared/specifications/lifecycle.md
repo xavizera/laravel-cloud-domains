@@ -34,7 +34,7 @@ Problems only the operator can fix, such as an invalid token, are kept separatel
 | `pagination_limit_exceeded` | The environment's domain list exceeded the package's 100-page limit |
 | `create_unconfirmed` | Cloud has the hostname, but we cannot tell whether we created it |
 
-`cloud-domains:status` reports missing settings and recorded operator errors. It exits with an error if the token or environment ID is missing, even when there are no claims, or if any claim has an operator error. It doesn't call Cloud.
+An empty or whitespace-only token or environment ID counts as missing. `cloud-domains:status` reports missing settings and recorded operator errors. It exits with an error if either setting is missing, even when there are no claims, or if any claim has an operator error. It doesn't call Cloud.
 
 ## Claiming
 

@@ -690,7 +690,7 @@ impl CloudDomains {
     }
 
     fn configured(&self) -> Result<(), NotConfigured> {
-        if self.config.token.is_empty() || self.config.environment.is_empty() {
+        if self.config.token.trim().is_empty() || self.config.environment.trim().is_empty() {
             return Err(NotConfigured);
         }
 

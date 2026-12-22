@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"strings"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/date"
@@ -84,6 +85,12 @@ func (c *CloudDomains) Register(app *laravel.Registrar) error {
 	}
 	for _, change := range c.configure {
 		change(&c.config)
+	}
+	if strings.TrimSpace(c.config.Token) == "" {
+		c.config.Token = ""
+	}
+	if strings.TrimSpace(c.config.Environment) == "" {
+		c.config.Environment = ""
 	}
 
 	c.reserved = append([]string{"*.laravel.cloud"}, c.config.Reserved...)

@@ -244,10 +244,11 @@ final class DomainTest extends TestCase
 
     #[Test]
     #[DataProvider('settings')]
-    public function missing_configuration_is_reported_before_anything_is_saved(string $setting): void
+    public function missing_configuration_is_reported_before_anything_is_saved(string $setting, ?string $value): void
     {
-        config([$setting => null]);
+        config([$setting => $value]);
 
+        $this->artisan('cloud-domains:sync')->assertFailed();
         $this->artisan('cloud-domains:status')->expectsOutputToContain('Missing')->assertFailed();
 
         try {
@@ -259,12 +260,14 @@ final class DomainTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{string}>
+     * @return iterable<string, array{string, string|null}>
      */
     public static function settings(): iterable
     {
-        yield 'token' => ['cloud-domains.token'];
-        yield 'environment' => ['cloud-domains.environment'];
+        foreach (['token', 'environment'] as $setting) {
+            yield $setting => ["cloud-domains.{$setting}", null];
+            yield "blank {$setting}" => ["cloud-domains.{$setting}", " \t "];
+        }
     }
 
     #[Test]

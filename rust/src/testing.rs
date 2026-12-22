@@ -32,7 +32,7 @@ impl FakeCloud {
     pub fn new(app: &Application) -> Self {
         let mut config = app.config().section::<CloudDomainsConfig>().clone();
         for setting in [&mut config.token, &mut config.environment] {
-            if setting.is_empty() {
+            if setting.trim().is_empty() {
                 "fake".clone_into(setting);
             }
         }

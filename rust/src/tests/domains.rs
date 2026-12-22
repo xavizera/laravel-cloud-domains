@@ -306,26 +306,28 @@ async fn the_sync_runs_every_minute(app: Application) {
 #[laravel::test]
 async fn missing_settings_are_reported() -> laravel::Result<()> {
     for setting in ["LARAVEL_CLOUD_API_TOKEN", "LARAVEL_CLOUD_ENVIRONMENT_ID"] {
-        let app = configure().refresh_database().with_env(setting, "").create();
+        for value in ["", " \t "] {
+            let app = configure().refresh_database().with_env(setting, value).create();
 
-        app.scope(async || {
-            app.command("cloud-domains:sync")
-                .await
-                .assert_failed()
-                .assert_error_output_contains("LARAVEL_CLOUD_API_TOKEN");
-            app.command("cloud-domains:status")
-                .await
-                .assert_failed()
-                .assert_output_contains("Missing");
+            app.scope(async || {
+                app.command("cloud-domains:sync")
+                    .await
+                    .assert_failed()
+                    .assert_error_output_contains("LARAVEL_CLOUD_API_TOKEN");
+                app.command("cloud-domains:status")
+                    .await
+                    .assert_failed()
+                    .assert_output_contains("Missing");
 
-            let error = add(&new_team().await?).await.expect_err("a missing setting");
-            assert!(error.is::<NotConfigured>(), "{error:?}");
-            app.assert_database_empty("cloud_domains").await;
-            app.assert_database_empty("jobs").await;
+                let error = add(&new_team().await?).await.expect_err("a missing setting");
+                assert!(error.is::<NotConfigured>(), "{error:?}");
+                app.assert_database_empty("cloud_domains").await;
+                app.assert_database_empty("jobs").await;
 
-            Ok::<_, laravel::Error>(())
-        })
-        .await?;
+                Ok::<_, laravel::Error>(())
+            })
+            .await?;
+        }
     }
 
     Ok(())
