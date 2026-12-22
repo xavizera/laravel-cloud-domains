@@ -561,7 +561,7 @@ impl CloudDomains {
             (state, reason, activated_at, next_check_at, announce)
         };
 
-        self.update(domain, announce, |row| {
+        self.write(domain, announce, domain.is_active(), |row| {
             let row = row
                 .state(state)
                 .reason(reason)
@@ -620,12 +620,28 @@ impl CloudDomains {
     where
         F: Fn(DomainUpdate<'_>) -> DomainUpdate<'_> + Send + Sync,
     {
+        self.write(domain, announce, false, change).await
+    }
+
+    async fn write<F>(
+        &self,
+        domain: &mut Domain,
+        announce: Announce,
+        check_readiness: bool,
+        change: F,
+    ) -> laravel::Result<bool>
+    where
+        F: Fn(DomainUpdate<'_>) -> DomainUpdate<'_> + Send + Sync,
+    {
         let read = &*domain;
         let change = &change;
         let updated = db::transaction_with_attempts(3, async |_| {
             let Some(mut current) = lock_unchanged(read).await? else {
                 return Ok(None);
             };
+            if check_readiness && current.reason != read.reason {
+                return Ok(None);
+            }
             change(current.update()).await?;
             announce.dispatch(&current).await?;
 
@@ -686,9 +702,7 @@ impl CloudDomains {
 async fn lock_unchanged(domain: &Domain) -> laravel::Result<Option<Domain>> {
     let current = Domain::query().lock_for_update().find(domain.id).await?;
 
-    Ok(current.filter(|current| {
-        current.state == domain.state && current.attempt == domain.attempt && current.reason == domain.reason
-    }))
+    Ok(current.filter(|current| current.state == domain.state && current.attempt == domain.attempt))
 }
 
 fn due(states: &[State]) -> Builder<Domain> {

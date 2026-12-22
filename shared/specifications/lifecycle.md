@@ -99,7 +99,8 @@ Return a domain only when a claim is `active`, its `hostname` equals the normali
 
 ## Rules for jobs
 
-- Before every write, lock the row and check that the claim still exists, in the state and attempt the job started from. For active claims, also check whether `not_ready` changed. If any check fails, stop: another worker or a removal got there first.
+- Before every write, lock the row and check that the claim still exists, in the state and attempt the job started from. If not, stop: another worker or a removal got there first.
+- Before applying a readiness snapshot to an active claim, also check that `not_ready` hasn't changed. A concurrent change in readiness must not prevent a confirmed deletion from stopping resolution.
 - Never hold a database transaction open during a network request.
 - If the configured environment ID differs from the claim's, send nothing and set `operator_error` to `environment_mismatch`.
 - Dispatch events after the write commits, once per change.

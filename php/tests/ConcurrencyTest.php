@@ -14,6 +14,7 @@ use Xavizera\CloudDomains\DomainLifecycle;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Events\DomainActivated;
+use Xavizera\CloudDomains\Events\DomainDeactivated;
 use Xavizera\CloudDomains\Events\DomainNeedsAttention;
 use Xavizera\CloudDomains\Exceptions\HostnameUnavailable;
 
@@ -86,6 +87,29 @@ final class ConcurrencyTest extends TestCase
         $this->lifecycle()->poll();
 
         Event::assertNotDispatched(DomainNeedsAttention::class);
+    }
+
+    #[Test]
+    public function a_readiness_change_does_not_hide_a_confirmed_deletion(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $domain->update(['state' => DomainState::Active, 'cloud_id' => 'domain-1']);
+        Event::fake([DomainDeactivated::class, DomainNeedsAttention::class]);
+        Http::fake([
+            '*/domains/domain-1' => function () use ($domain) {
+                $domain->update(['reason' => DomainReason::NotReady]);
+
+                return Http::response(status: 404);
+            },
+            '*' => Http::response(['data' => []]),
+        ]);
+
+        $this->lifecycle()->poll();
+
+        $this->assertSame(DomainState::NeedsAttention, $domain->refresh()->state);
+        $this->assertSame(DomainReason::SetupFailed, $domain->reason);
+        Event::assertDispatchedTimes(DomainDeactivated::class, 1);
+        Event::assertDispatchedTimes(DomainNeedsAttention::class, 1);
     }
 
     #[Test]

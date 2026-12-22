@@ -474,7 +474,7 @@ func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Do
 				announce = needsAttention
 			}
 		}
-		_, err := c.update(ctx, domain, changes, announce)
+		_, err := c.write(ctx, domain, changes, true, announce)
 
 		return err
 	}
@@ -584,8 +584,12 @@ func due(ctx context.Context, in []State) *model.Builder[Domain] {
 
 // update changes a domain, unless it changed since it was read.
 func (c *CloudDomains) update(ctx context.Context, domain *Domain, changes db.Values, announce ...newEvent) (bool, error) {
+	return c.write(ctx, domain, changes, false, announce...)
+}
+
+func (c *CloudDomains) write(ctx context.Context, domain *Domain, changes db.Values, checkReadiness bool, announce ...newEvent) (bool, error) {
 	var updated Domain
-	ok, err := locked(ctx, domain, func(ctx context.Context, current *Domain) error {
+	ok, err := locked(ctx, domain, checkReadiness, func(ctx context.Context, current *Domain) error {
 		if err := model.Update(ctx, current, changes); err != nil {
 			return err
 		}
@@ -610,7 +614,7 @@ func (c *CloudDomains) update(ctx context.Context, domain *Domain, changes db.Va
 
 // drop forgets a domain, unless it changed since it was read.
 func (c *CloudDomains) drop(ctx context.Context, domain *Domain) error {
-	_, err := locked(ctx, domain, func(ctx context.Context, current *Domain) error {
+	_, err := locked(ctx, domain, false, func(ctx context.Context, current *Domain) error {
 		if err := model.Delete(ctx, current); err != nil {
 			return err
 		}
@@ -626,7 +630,7 @@ func (c *CloudDomains) drop(ctx context.Context, domain *Domain) error {
 	return err
 }
 
-func locked(ctx context.Context, domain *Domain, change func(ctx context.Context, current *Domain) error) (bool, error) {
+func locked(ctx context.Context, domain *Domain, checkReadiness bool, change func(ctx context.Context, current *Domain) error) (bool, error) {
 	ok := false
 	err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {
 		ok = false
@@ -640,8 +644,7 @@ func locked(ctx context.Context, domain *Domain, change func(ctx context.Context
 		if current.State != domain.State || current.Attempt != domain.Attempt {
 			return nil
 		}
-		// An active domain can lose or regain readiness without changing state.
-		if current.IsActive() && (current.Reason == nil) != (domain.Reason == nil) {
+		if checkReadiness && (current.Reason == nil) != (domain.Reason == nil) {
 			return nil
 		}
 		ok = true

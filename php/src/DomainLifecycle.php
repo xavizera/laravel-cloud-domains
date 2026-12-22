@@ -451,7 +451,7 @@ class DomainLifecycle
             $this->update($domain, $changes + [
                 'reason' => $ready ? null : DomainReason::NotReady,
                 'next_check_at' => $this->after(self::ACTIVE_INTERVAL),
-            ], $ready || $domain->reason !== null ? null : DomainNeedsAttention::class);
+            ], $ready || $domain->reason !== null ? null : DomainNeedsAttention::class, checkReadiness: true);
 
             return;
         }
@@ -536,7 +536,7 @@ class DomainLifecycle
      * @param  array<string, mixed>  $changes
      * @param  class-string|list<class-string>|null  $events
      */
-    private function update(Domain $domain, array $changes, string|array|null $events = null): bool
+    private function update(Domain $domain, array $changes, string|array|null $events = null, bool $checkReadiness = false): bool
     {
         return $this->locked($domain, function (Domain $current) use ($domain, $changes, $events) {
             $current->fill($changes)->save();
@@ -546,7 +546,7 @@ class DomainLifecycle
             foreach ((array) $events as $event) {
                 $this->events->dispatch(new $event($current));
             }
-        });
+        }, $checkReadiness);
     }
 
     /**
@@ -564,13 +564,13 @@ class DomainLifecycle
     /**
      * @param  Closure(Domain): void  $callback
      */
-    private function locked(Domain $domain, Closure $callback): bool
+    private function locked(Domain $domain, Closure $callback, bool $checkReadiness = false): bool
     {
-        return $domain->getConnection()->transaction(function () use ($domain, $callback) {
+        return $domain->getConnection()->transaction(function () use ($domain, $callback, $checkReadiness) {
             $current = Domain::query()->lockForUpdate()->find($domain->id);
 
             if ($current === null || $current->state !== $domain->state || $current->attempt !== $domain->attempt
-                || $current->reason !== $domain->reason) {
+                || ($checkReadiness && $current->reason !== $domain->reason)) {
                 return false;
             }
 

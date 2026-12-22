@@ -87,6 +87,28 @@ func TestAnOldPollDoesNotReportTheSameLossOfReadinessTwice(t *testing.T) {
 	events.AssertNothingDispatched()
 }
 
+func TestAReadinessChangeDoesNotHideAConfirmedDeletion(t *testing.T) {
+	client := newApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	must(t, model.Update(ctx, domain, db.Values{"state": clouddomains.StateActive, "cloud_id": "domain-1"}))
+	events := eventtest.New(client, eventtest.Only(clouddomains.DomainDeactivated{}, clouddomains.DomainNeedsAttention{}))
+	fake := httpclienttest.New(client)
+	fake.Respond("*/domains/domain-1", httpclienttest.AnswerFunc(func(*httpclienttest.Request) httpclienttest.Answer {
+		must(t, model.Update(ctx, domain, db.Values{"reason": clouddomains.ReasonNotReady}))
+		return httpclienttest.Status(404)
+	}))
+	fake.Respond("*", httpclienttest.JSON(map[string]any{"data": []any{}}))
+
+	must(t, clouddomains.Poll(ctx))
+
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateNeedsAttention)
+	equal(t, "reason", deref(domain.Reason), clouddomains.ReasonSetupFailed)
+	events.AssertDispatchedTimes[clouddomains.DomainDeactivated](1)
+	events.AssertDispatchedTimes[clouddomains.DomainNeedsAttention](1)
+}
+
 func TestAnOldPollCannotTouchARestartedSetup(t *testing.T) {
 	client := newApp(t)
 	ctx := client.Context()
