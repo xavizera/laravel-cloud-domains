@@ -11,7 +11,7 @@ $domain->dnsRecords(); // What your customer has to publish
 The package asks each customer to prove that they own their domain, creates it on Laravel Cloud, and follows it until it's ready. Your application then finds the right tenant for each request with one database query.
 
 > [!NOTE]
-> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. It's tested against example API responses, not yet against a live Laravel Cloud environment.
+> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud.
 
 | Language | Status |
 | --- | --- |
@@ -53,9 +53,11 @@ Create an API token in your organization's settings. Limit it to one environment
 Then add it to your environment, along with the ID of the environment that serves your customers:
 
 ```ini
-LARAVEL_CLOUD_API_TOKEN=
+LARAVEL_CLOUD_API_TOKEN=""
 LARAVEL_CLOUD_ENVIRONMENT_ID=
 ```
+
+Keep the quotes around the token, because it contains a `|`.
 
 Tokens expire. When one does, the domains that are already active keep working, but new ones stop connecting until you replace it. `php artisan cloud-domains:status` tells you when that happens, and exits with an error so that you can monitor it.
 
@@ -124,7 +126,7 @@ Your customer publishes two records, one after the other: a TXT record that prov
 | Reason | What to do |
 | --- | --- |
 | `SetupFailed` | Check the DNS records, then call `verify()` to start the setup again |
-| `HostnameUnavailable` | The domain is in use elsewhere. Free it there, then call `verify()` |
+| `HostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `verify()` |
 | `NotReady` | An active domain is no longer fully verified. It keeps resolving, but check its DNS records |
 
 A domain that nobody proves is removed after 48 hours.
