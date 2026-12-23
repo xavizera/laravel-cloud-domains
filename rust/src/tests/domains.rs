@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::db;
 use laravel::event;
+use laravel::foundation::ApplicationBuilder;
 use laravel::http::Method;
 use laravel::http::client;
 use laravel::model::{create, update};
@@ -306,33 +307,41 @@ async fn secrets_stay_out_of_jobs_and_json(_app: Application) -> laravel::Result
     Ok(())
 }
 
-fn create_with_a_route() -> Application {
-    configure()
-        .refresh_database()
-        .with_routing(|routing, _| {
-            routing.web(|route| {
-                route.get("/", async |request: laravel::http::Request| {
-                    let found = resolve::<Team>(&request.host()).await?;
+fn configure_with_a_route() -> ApplicationBuilder {
+    configure().with_routing(|routing, _| {
+        routing.web(|route| {
+            route.get("/", async |request: laravel::http::Request| {
+                let found = resolve::<Team>(&request.host()).await?;
 
-                    Ok::<_, laravel::Error>(found.map_or("unknown".to_owned(), |(domain, _)| domain.hostname))
-                });
-                route
-                    .get("/tenant", async |CustomDomain(found): CustomDomain<Team>| {
-                        found.map_or("nobody".to_owned(), |(domain, team)| {
-                            format!("team {} on {}", team.id, domain.hostname)
-                        })
-                    })
-                    .middleware(ResolveCustomDomain::<Team>::new());
-                route.get("/forgotten", async |CustomDomain(found): CustomDomain<Team>| {
-                    found.map_or("nobody".to_owned(), |(domain, _)| domain.hostname)
-                });
-                route.get("/add/{hostname}", async |Params(hostname): Params<String>| {
-                    let domain = new_team().await?.add_custom_domain(&hostname).await?;
-
-                    Ok::<_, laravel::Error>(domain.hostname)
-                });
+                Ok::<_, laravel::Error>(found.map_or("unknown".to_owned(), |(domain, _)| domain.hostname))
             });
-        })
+            route
+                .get("/tenant", async |CustomDomain(found): CustomDomain<Team>| {
+                    found.map_or("nobody".to_owned(), |(domain, team)| {
+                        format!("team {} on {}", team.id, domain.hostname)
+                    })
+                })
+                .middleware(ResolveCustomDomain::<Team>::new());
+            route.get("/forgotten", async |CustomDomain(found): CustomDomain<Team>| {
+                found.map_or("nobody".to_owned(), |(domain, _)| domain.hostname)
+            });
+            route.get("/add/{hostname}", async |Params(hostname): Params<String>| {
+                let domain = new_team().await?.add_custom_domain(&hostname).await?;
+
+                Ok::<_, laravel::Error>(domain.hostname)
+            });
+        });
+    })
+}
+
+fn create_with_a_route() -> Application {
+    configure_with_a_route().refresh_database().create()
+}
+
+/// Its database has no tables, so every query fails.
+fn create_without_tables() -> Application {
+    configure_with_a_route()
+        .with_envs([("DATABASE_URL", "sqlite::memory:")])
         .create()
 }
 
@@ -371,11 +380,16 @@ async fn the_middleware_shares_the_domain_and_its_owner(app: Application) -> lar
     }
     app.get("https://portal.example.com/forgotten").await.assert_status(500);
 
-    // A database error isn't mistaken for a missing domain.
-    db::transaction(async |tx| tx.schema().drop("cloud_domains").await).await?;
-    app.get("https://portal.example.com/tenant").await.assert_status(500);
-
     Ok(())
+}
+
+#[laravel::test(app = create_without_tables)]
+async fn the_middleware_reports_a_database_error(app: Application) {
+    app.get("https://portal.example.com/tenant").await.assert_status(500);
+    app.get("https://app.example.net/tenant")
+        .await
+        .assert_ok()
+        .assert_see("nobody");
 }
 
 #[laravel::test(app = create_with_a_route)]
