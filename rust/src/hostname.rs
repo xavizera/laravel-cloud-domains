@@ -3,7 +3,7 @@ use crate::HostnameError;
 const MAX_HOSTNAME: usize = 253;
 const MAX_LABEL: usize = 63;
 
-/// Normalizes a hostname that a customer entered.
+/// Normalizes a hostname that a customer entered or a request was made to.
 pub(crate) fn parse(hostname: &str, reserved: &[String]) -> Result<String, HostnameError> {
     let hostname = normalize(hostname).ok_or(HostnameError::Invalid)?;
 
@@ -25,7 +25,7 @@ pub(crate) fn parse(hostname: &str, reserved: &[String]) -> Result<String, Hostn
 }
 
 /// Returns `None` if the hostname can't be a customer's domain.
-pub(crate) fn normalize(hostname: &str) -> Option<String> {
+fn normalize(hostname: &str) -> Option<String> {
     let hostname = hostname
         .trim_matches([' ', '\t', '\n', '\r', '\0', '\x0b'])
         .to_ascii_lowercase();

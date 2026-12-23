@@ -9,6 +9,7 @@ pub mod events;
 mod hostname;
 mod jobs;
 mod lifecycle;
+mod middleware;
 mod owner;
 pub mod testing;
 
@@ -21,7 +22,8 @@ use laravel::foundation::ServiceProvider;
 
 pub use config::CloudDomainsConfig;
 pub use domain::{DnsRecord, Domain, OperatorError, Reason, State};
-pub use error::{HostnameError, NotConfigured};
+pub use error::{AddDomainError, HostnameError, NotConfigured};
+pub use middleware::{CustomDomain, ResolveCustomDomain};
 pub use owner::{HasCustomDomains, resolve};
 
 use lifecycle::CloudDomains;
@@ -42,6 +44,6 @@ impl ServiceProvider for CloudDomainsServiceProvider {
         app.instance(domains);
         app.discover(env!("CARGO_CRATE_NAME"));
         app.migrations().add(migrations());
-        app.schedule().command("cloud-domains:sync").every_minute();
+        app.schedule().command("cloud-domains:sync").hourly();
     }
 }

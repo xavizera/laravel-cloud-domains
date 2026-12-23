@@ -12,9 +12,11 @@ use serde_json::Value;
 
 use super::{Team, cloud_answer, configure, fixture, operation, resolved_owner, work};
 use crate::cloud::{Client, Cloud};
-use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainRemoved};
+use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainNeedsOperator, DomainRemoved};
 use crate::lifecycle::CloudDomains;
-use crate::{CloudDomainsConfig, Domain, HasCustomDomains, HostnameError, OperatorError, Reason, State};
+use crate::{
+    AddDomainError, CloudDomainsConfig, Domain, HasCustomDomains, HostnameError, OperatorError, Reason, State,
+};
 
 #[derive(Deserialize)]
 struct File {
@@ -34,6 +36,7 @@ enum Step {
     Add(Add),
     Cloud(BTreeMap<String, Vec<Value>>),
     Sync(serde::de::IgnoredAny),
+    Work(serde::de::IgnoredAny),
     Verify(String),
     Remove(String),
     Orphan(String),
@@ -126,6 +129,7 @@ fn create_app(log: &SharedLog) -> Application {
             record!(DomainActivated);
             record!(DomainDeactivated);
             record!(DomainNeedsAttention);
+            record!(DomainNeedsOperator);
             record!(DomainRemoved);
         })
         .create()
@@ -176,7 +180,10 @@ async fn run_step(
                         "reserved_hostname" => HostnameError::Reserved,
                         _ => panic!("unknown error code {code}"),
                     };
-                    assert_eq!(error.downcast_ref(), Some(&expected), "{error:?}");
+                    assert!(
+                        matches!(error, AddDomainError::Hostname(error) if error == expected),
+                        "{error:?}"
+                    );
                 }
                 (result, expected) => panic!("got {result:?}, want error {expected:?}"),
             }
@@ -191,6 +198,7 @@ async fn run_step(
             app.command("cloud-domains:sync").await.assert_successful();
             work(app).await;
         }
+        Step::Work(_) => work(app).await,
         Step::Verify(name) => {
             Domain::find_or_fail(claims[&name]).await?.verify().await?;
             work(app).await;

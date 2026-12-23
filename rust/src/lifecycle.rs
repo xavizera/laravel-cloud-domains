@@ -10,23 +10,28 @@ use laravel::container::Inject;
 use laravel::db::{self, Builder, Json};
 use laravel::http::client::reqwest::Url;
 use laravel::model::{FoundOrCreated, create};
-use laravel::queue::{self, Job};
+use laravel::queue::{self, Job, PendingDispatch};
 use laravel::time::Timestamp;
 
 use crate::cloud::{Action, Client, Cloud, CloudDomain, Outcome};
 use crate::domain::DomainUpdate;
-use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainRemoved};
-use crate::jobs::{PollDomains, ProcessDomain, RefreshDomain};
-use crate::{CloudDomainsConfig, Domain, HostnameError, NotConfigured, OperatorError, Reason, State, hostname};
+use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainNeedsOperator, DomainRemoved};
+use crate::jobs::{PollDomains, ProcessDomain, RefreshDomain, WakeDomains};
+use crate::{
+    AddDomainError, CloudDomainsConfig, Domain, HostnameError, NotConfigured, OperatorError, Reason, State, hostname,
+};
 
 const MINUTE: Duration = Duration::from_mins(1);
+const DAY: Duration = Duration::from_hours(24);
 const PENDING_INTERVAL: Duration = Duration::from_mins(5);
 const FAST_WINDOW: Duration = Duration::from_mins(15);
-const ACTIVE_INTERVAL: Duration = Duration::from_hours(24);
+const ACTIVE_INTERVAL: Duration = DAY;
 const OPERATOR_INTERVAL: Duration = Duration::from_hours(1);
 const REFUSED_INTERVAL: Duration = MINUTE;
 const REFUSED_LIMIT: Duration = Duration::from_mins(5);
-const IDEMPOTENCY_WINDOW: Duration = Duration::from_hours(24);
+const IDEMPOTENCY_WINDOW: Duration = DAY;
+/// The longest delay that Amazon SQS accepts.
+const MAX_DELAY: Duration = Duration::from_mins(15);
 
 /// The states that wait for this package.
 const PROCESSED: [State; 2] = [State::Provisioning, State::Removing];
@@ -36,7 +41,8 @@ const POLLED: [State; 3] = [State::PendingDns, State::PendingTls, State::Active]
 /// The package's service.
 pub(crate) struct CloudDomains {
     pub(crate) config: CloudDomainsConfig,
-    reserved: Vec<String>,
+    /// The application's own hosts, which can never be a customer's domain.
+    pub(crate) own_hosts: Vec<String>,
     pub(crate) cloud: Cloud,
 }
 
@@ -77,9 +83,8 @@ impl CloudDomains {
     }
 
     pub(crate) fn with(config: CloudDomainsConfig, app_url: &str, cloud: Cloud) -> Self {
-        let mut reserved = vec!["*.laravel.cloud".to_owned()];
-        reserved.extend(config.reserved.iter().cloned());
-        reserved.extend(
+        let mut own_hosts = vec!["*.laravel.cloud".to_owned()];
+        own_hosts.extend(
             Url::parse(app_url)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned)),
@@ -87,7 +92,7 @@ impl CloudDomains {
 
         Self {
             config,
-            reserved,
+            own_hosts,
             cloud,
         }
     }
@@ -97,8 +102,9 @@ impl CloudDomains {
         laravel::resolve().await
     }
 
-    pub(crate) async fn add(&self, owner_type: &str, owner_id: &str, hostname: &str) -> laravel::Result<Domain> {
-        let hostname = hostname::parse(hostname, &self.reserved)?;
+    pub(crate) async fn add(&self, owner_type: &str, owner_id: &str, hostname: &str) -> Result<Domain, AddDomainError> {
+        let reserved = [self.own_hosts.as_slice(), &self.config.reserved].concat();
+        let hostname = hostname::parse(hostname, &reserved)?;
         self.configured()?;
 
         // Parallel requests for one hostname can deadlock on its unique index.
@@ -123,6 +129,7 @@ impl CloudDomains {
         match domain {
             FoundOrCreated::Created(domain) => {
                 self.dispatch(ProcessDomain { domain_id: domain.id }).await?;
+                wake_for(domain.next_check_at).await?;
 
                 Ok(domain)
             }
@@ -137,15 +144,28 @@ impl CloudDomains {
         }
     }
 
-    /// Queues the checks that are due.
-    pub(crate) async fn sync(&self) -> laravel::Result<()> {
+    /// Queues the checks that are due, and returns whether there were any.
+    pub(crate) async fn dispatch_due(&self) -> laravel::Result<bool> {
         self.configured()?;
 
+        let mut any = false;
         for domain in due(&PROCESSED).order_by(Domain::next_check_at.asc()).get().await? {
             self.dispatch(ProcessDomain { domain_id: domain.id }).await?;
+            any = true;
         }
         if due(&POLLED).exists().await? {
             self.dispatch(PollDomains {}).await?;
+            any = true;
+        }
+
+        Ok(any)
+    }
+
+    /// Queues the checks that are due for a wake. If there were any, the next minute's wake recovers
+    /// a check that was lost, or skipped because an earlier one still holds its lock.
+    pub(crate) async fn wake(&self) -> laravel::Result<()> {
+        if self.dispatch_due().await? {
+            wake_for(Some(now())).await?;
         }
 
         Ok(())
@@ -191,13 +211,11 @@ impl CloudDomains {
             } else {
                 Announce::Nothing
             };
-            current
-                .update()
-                .state(State::Removing)
-                .reason(None::<Reason>)
-                .next_check_at(now())
-                .await?;
-            announce.dispatch(&current).await?;
+            // The lock keeps the state from changing before this write.
+            self.update(&mut current, announce, |row| {
+                row.state(State::Removing).reason(None::<Reason>).next_check_at(now())
+            })
+            .await?;
 
             Ok(Some(current))
         })
@@ -209,6 +227,33 @@ impl CloudDomains {
         *domain = removing;
 
         self.dispatch(ProcessDomain { domain_id: id }).await
+    }
+
+    /// Removes the domains that never connected and haven't changed for a number of days. Returns
+    /// how many.
+    pub(crate) async fn prune(&self, days: u64) -> laravel::Result<usize> {
+        // No domain is older than the epoch, and some databases can't compare with much earlier times.
+        let last_change = now()
+            .checked_sub(DAY.saturating_mul(days.try_into().unwrap_or(u32::MAX)))
+            .unwrap_or(Timestamp::UNIX_EPOCH)
+            .max(Timestamp::UNIX_EPOCH);
+        let mut removed = 0;
+
+        for id in abandoned(last_change).pluck(Domain::id).await? {
+            let pruned = db::transaction_with_attempts(3, async |_| {
+                // The customer may have started the setup again since the domain was selected.
+                let Some(mut domain) = abandoned(last_change).lock_for_update().find(id).await? else {
+                    return Ok(false);
+                };
+                self.request_removal(&mut domain).await?;
+
+                Ok(true)
+            })
+            .await?;
+            removed += usize::from(pruned);
+        }
+
+        Ok(removed)
     }
 
     /// Takes the next step of a domain that is waiting for this package.
@@ -237,8 +282,8 @@ impl CloudDomains {
         if let Some(found) = outcome.domain() {
             return self.apply(domain, found).await;
         }
-        if outcome.action == Action::Operator {
-            return self.stop(domain, operator_error(&outcome)).await;
+        if let Some(problem) = outcome.operator_error() {
+            return self.stop(domain, problem).await;
         }
 
         Ok(())
@@ -584,10 +629,8 @@ impl CloudDomains {
     }
 
     async fn postpone(&self, domain: &mut Domain, outcome: &Outcome) -> laravel::Result<()> {
-        match outcome.action {
-            Action::PaginationLimit => return self.stop(domain, OperatorError::PaginationLimitExceeded).await,
-            Action::Operator => return self.stop(domain, operator_error(outcome)).await,
-            _ => {}
+        if let Some(problem) = outcome.operator_error() {
+            return self.stop(domain, problem).await;
         }
 
         let wait = PENDING_INTERVAL.max(outcome.retry_after.unwrap_or_default());
@@ -622,20 +665,31 @@ impl CloudDomains {
     {
         let read = &*domain;
         let change = &change;
-        let updated = db::transaction_with_attempts(3, async |_| {
+        // The box keeps a job that runs inside another one, as on a `sync` connection, from using up
+        // the stack.
+        let updated = Box::pin(db::transaction_with_attempts(3, async |_| {
             let Some(mut current) = lock_unchanged(read).await? else {
                 return Ok(None);
             };
             let was_not_ready = current.reason == Some(Reason::NotReady);
+            let (operator_error, next_check_at) = (current.operator_error, current.next_check_at);
             change(current.update()).await?;
 
             // Report a loss of readiness only once.
             if !was_not_ready || current.reason != Some(Reason::NotReady) {
                 announce.dispatch(&current).await?;
             }
+            if current.operator_error.is_some() && current.operator_error != operator_error {
+                let domain = current.clone();
+                DomainNeedsOperator { domain }.dispatch().await?;
+            }
+            // A check that keeps its time already has its wake.
+            if current.next_check_at != next_check_at {
+                wake_for(current.next_check_at).await?;
+            }
 
             Ok(Some(current))
-        })
+        }))
         .await?;
 
         let Some(updated) = updated else {
@@ -666,7 +720,10 @@ impl CloudDomains {
     }
 
     async fn dispatch<J: Job>(&self, job: J) -> laravel::Result<()> {
-        let mut pending = queue::dispatch(job);
+        self.send(queue::dispatch(job)).await
+    }
+
+    async fn send<J: Job>(&self, mut pending: PendingDispatch<J>) -> laravel::Result<()> {
         if let Some(connection) = &self.config.queue_connection {
             pending = pending.on_connection(connection);
         }
@@ -679,12 +736,47 @@ impl CloudDomains {
     }
 
     fn configured(&self) -> Result<(), NotConfigured> {
-        if self.config.token.trim().is_empty() || self.config.environment.trim().is_empty() {
-            return Err(NotConfigured);
+        match (
+            self.config.token.trim().is_empty(),
+            self.config.environment.trim().is_empty(),
+        ) {
+            (false, false) => Ok(()),
+            (true, false) => Err(NotConfigured::Token),
+            (false, true) => Err(NotConfigured::Environment),
+            (true, true) => Err(NotConfigured::Both),
         }
-
-        Ok(())
     }
+}
+
+/// Queues a wake for a check, unless that is too far away for a delayed job. Inside a transaction,
+/// it decides once the transaction commits.
+pub(crate) async fn wake_for(next_check_at: Option<Timestamp>) -> laravel::Result<()> {
+    let Some(due) = next_check_at else {
+        return Ok(());
+    };
+
+    db::after_commit(move || async move {
+        let Some(run_at) = wake_time(due, now()) else {
+            return Ok(());
+        };
+        let wake = queue::dispatch(WakeDomains::at(run_at)).delay(run_at);
+
+        CloudDomains::resolve().await?.send(wake).await
+    })
+    .await
+}
+
+/// When to wake for a check that is due: just after the first minute that starts at or after
+/// `due` and later than `now`. Returns `None` if the delay would be too long.
+pub(crate) fn wake_time(due: Timestamp, now: Timestamp) -> Option<Timestamp> {
+    let into_minute = due.as_nanosecond().rem_euclid(MINUTE.as_nanos() as i128);
+    let minutes = due.as_second().div_euclid(60) + i64::from(into_minute > 0);
+    let minutes = minutes.max(now.as_second().div_euclid(60) + 1);
+
+    // Some queues round delays, so a second more keeps the wake from running early.
+    let run_at = Timestamp::from_second(minutes * 60 + 1).ok()?;
+
+    (run_at <= now + MAX_DELAY).then_some(run_at)
 }
 
 /// Locks a domain for the current transaction, unless it changed since it was read.
@@ -700,6 +792,14 @@ fn due(states: &[State]) -> Builder<Domain> {
         .filter(Domain::next_check_at.le(now()))
 }
 
+/// The failed setups that never connected and haven't changed since a time.
+fn abandoned(last_change: Timestamp) -> Builder<Domain> {
+    Domain::query()
+        .filter(Domain::state.eq(State::NeedsAttention))
+        .filter(Domain::activated_at.is_null())
+        .filter(Domain::updated_at.le(last_change))
+}
+
 fn now() -> Timestamp {
     laravel::now().timestamp()
 }
@@ -710,10 +810,10 @@ fn create_is_too_old_to_repeat(domain: &Domain) -> bool {
         .is_some_and(|sent_at| sent_at + IDEMPOTENCY_WINDOW <= now())
 }
 
-/// Checks a new setup at every sync, because most customers publish their records right away.
+/// Checks a new setup every minute, because most customers publish their records right away.
 fn next_pending_check(domain: &Domain, now: Timestamp) -> Timestamp {
     if domain.create_sent_at.is_some_and(|sent_at| sent_at + FAST_WINDOW > now) {
-        // The sync runs at the start of a minute, so a full minute from now would miss the next one.
+        // Wakes run at the start of a minute, so a full minute from now would miss the next one.
         let into_minute = Duration::from_nanos(now.as_nanosecond().rem_euclid(MINUTE.as_nanos() as i128) as u64);
 
         return now + (MINUTE - into_minute);
@@ -738,13 +838,5 @@ pub(crate) fn state_for(hostname: Option<&str>, ssl: Option<&str>, origin: Optio
         (State::PendingTls, None)
     } else {
         (State::PendingDns, None)
-    }
-}
-
-const fn operator_error(outcome: &Outcome) -> OperatorError {
-    match outcome.status {
-        Some(401 | 403) => OperatorError::Unauthorized,
-        Some(404) => OperatorError::EnvironmentUnavailable,
-        _ => OperatorError::RequestRejected,
     }
 }
