@@ -122,7 +122,7 @@ A create that timed out, or got a 5xx, may have succeeded. `create_sent_at` reco
 
 Return a domain only when a claim is `active`, its `hostname` equals the normalized request host, and its owner exists. Read only the local database.
 
-The host of `APP_URL` and every `*.laravel.cloud` host can't be claimed, so return nothing for them without a query. Hostnames that the application reserves itself still need the query, because a customer may have connected one before it was reserved.
+A `*.laravel.cloud` host can never be claimed, so return nothing for it without a query. The host of `APP_URL` and the hostnames that the application reserves itself still need the query, because a customer may have connected one before it was reserved.
 
 The middleware makes the result available to the rest of the request, including when there is none. It never blocks a request by itself.
 
@@ -172,6 +172,6 @@ A check that got a wake runs at the start of the first minute after its interval
 - The environment ID's fallback, and which missing settings an error names.
 - Each answer in the status command's table.
 - Pruning: each condition on its own, and a claim that was retried after it was selected.
-- Resolving the application's own hosts sends no query.
+- Resolving a `*.laravel.cloud` host sends no query. A domain that connected before its hostname became the host of `APP_URL`, or was reserved, still resolves.
 - The middleware, with and without a domain.
 - Wakes for the same minute are queued once, and a wake with nothing due queues nothing.

@@ -38,11 +38,13 @@ const PROCESSED: [State; 2] = [State::Provisioning, State::Removing];
 /// The states that wait for Laravel Cloud.
 const POLLED: [State; 3] = [State::PendingDns, State::PendingTls, State::Active];
 
+/// Hosts that can never be a customer's domain.
+pub(crate) const CLOUD_HOSTS: &str = "*.laravel.cloud";
+
 /// The package's service.
 pub(crate) struct CloudDomains {
     pub(crate) config: CloudDomainsConfig,
-    /// The application's own hosts, which can never be a customer's domain.
-    pub(crate) own_hosts: Vec<String>,
+    reserved: Vec<String>,
     pub(crate) cloud: Cloud,
 }
 
@@ -83,8 +85,9 @@ impl CloudDomains {
     }
 
     pub(crate) fn with(config: CloudDomainsConfig, app_url: &str, cloud: Cloud) -> Self {
-        let mut own_hosts = vec!["*.laravel.cloud".to_owned()];
-        own_hosts.extend(
+        let mut reserved = vec![CLOUD_HOSTS.to_owned()];
+        reserved.extend(config.reserved.iter().cloned());
+        reserved.extend(
             Url::parse(app_url)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned)),
@@ -92,7 +95,7 @@ impl CloudDomains {
 
         Self {
             config,
-            own_hosts,
+            reserved,
             cloud,
         }
     }
@@ -103,8 +106,7 @@ impl CloudDomains {
     }
 
     pub(crate) async fn add(&self, owner_type: &str, owner_id: &str, hostname: &str) -> Result<Domain, AddDomainError> {
-        let reserved = [self.own_hosts.as_slice(), &self.config.reserved].concat();
-        let hostname = hostname::parse(hostname, &reserved)?;
+        let hostname = hostname::parse(hostname, &self.reserved)?;
         self.configured()?;
 
         // Parallel requests for one hostname can deadlock on its unique index.

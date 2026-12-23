@@ -246,7 +246,7 @@ func TestSecretsStayOutOfJobsAndJSON(t *testing.T) {
 	}
 }
 
-func TestTheApplicationsOwnHostsResolveToNothingWithoutAQuery(t *testing.T) {
+func TestOnlyCloudHostsResolveToNothingWithoutAQuery(t *testing.T) {
 	queries := 0
 	configured := options(func(config *clouddomains.Config) { config.Reserved = []string{"reserved.example.com"} })
 	configured.QueryListener = func(context.Context, db.ExecutedQuery) { queries++ }
@@ -257,17 +257,16 @@ func TestTheApplicationsOwnHostsResolveToNothingWithoutAQuery(t *testing.T) {
 	must(t, model.Update(client.Context(), domain, db.Values{"hostname": "reserved.example.com"}))
 
 	queries = 0
-	for _, hostname := range []string{"app.example.net", "APP.example.net.", "my-app.laravel.cloud", "localhost"} {
+	for _, hostname := range []string{"my-app.laravel.cloud", "MY-APP.laravel.cloud.", "localhost"} {
 		equal(t, hostname, resolve(t, client, hostname), nil)
 	}
 	equal(t, "queries", queries, 0)
 
 	equal(t, "reserved", resolve(t, client, "reserved.example.com").ID, domain.ID)
 
-	// Only the exact host of APP_URL is the application's own.
-	queries = 0
-	equal(t, "subdomain", resolve(t, client, "x.app.example.net"), nil)
-	equal(t, "queries", queries, 1)
+	// This one connected before it became the host of APP_URL.
+	must(t, model.Update(client.Context(), domain, db.Values{"hostname": "app.example.net"}))
+	equal(t, "app", resolve(t, client, "app.example.net").ID, domain.ID)
 }
 
 func TestTheMiddlewareFindsTheDomain(t *testing.T) {
@@ -297,7 +296,7 @@ func TestTheMiddlewareFindsTheDomain(t *testing.T) {
 	// Without its table, the query fails.
 	broken := laraveltest.New(t, options(), environment, laraveltest.Env(map[string]string{"DATABASE_URL": "sqlite::memory:"}), routes)
 	broken.Get("https://portal.example.com/").AssertStatus(500)
-	broken.Get("https://app.example.net/").AssertOK()
+	broken.Get("https://my-app.laravel.cloud/").AssertOK()
 }
 
 func TestAHandlerResolvesTheRequestHost(t *testing.T) {
