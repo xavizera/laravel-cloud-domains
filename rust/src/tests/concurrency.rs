@@ -1,20 +1,22 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use laravel::db;
 use laravel::event;
 use laravel::http::client::{self, FakeHandler, Request};
 use laravel::model::update;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::Barrier;
 use tokio::task::{JoinSet, block_in_place};
 
 use super::{add, cloud_answer, configure, database_url, fixture, new_team, test_app, work};
-use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsAttention};
+use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainNeedsOperator};
 use crate::lifecycle::CloudDomains;
-use crate::{Domain, HostnameError, Reason, State};
+use crate::testing::FakeCloud;
+use crate::{Domain, HostnameError, OperatorError, Reason, State};
 
 /// Runs a change in the middle of a request, as another worker would.
 fn meanwhile(change: impl Future<Output = laravel::Result<()>>) {
@@ -150,6 +152,77 @@ async fn an_old_poll_does_not_report_the_same_loss_of_readiness_twice() -> larav
 
         CloudDomains::resolve().await?.poll().await?;
         events.assert_not_dispatched::<DomainNeedsAttention>();
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_poll_does_not_report_the_same_operator_error_twice() -> laravel::Result<()> {
+    let app = test_app();
+
+    app.scope(async || {
+        for (recorded, reports) in [(OperatorError::Unauthorized, 0), (OperatorError::RequestRejected, 1)] {
+            let mut domain = add(&new_team().await?).await?;
+            update!(domain {
+                state: State::Active,
+                cloud_id: "domain-1".to_owned()
+            })
+            .await?;
+            let events = event::fake();
+            let read = domain.clone();
+            let _http = client::fake().with("*", move |_: &Request| {
+                let mut other = read.clone();
+                meanwhile(async move {
+                    update!(other {
+                        operator_error: recorded
+                    })
+                    .await
+                });
+
+                FakeHandler::from(401)
+            });
+
+            CloudDomains::resolve().await?.poll().await?;
+
+            events.assert_dispatched_times::<DomainNeedsOperator>(reports);
+            domain.refresh().await?;
+            assert_eq!(domain.operator_error, Some(OperatorError::Unauthorized));
+            domain.delete().await?;
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pruning_keeps_a_setup_that_was_retried_after_it_was_selected() -> laravel::Result<()> {
+    let app = test_app();
+
+    app.scope(async || {
+        let mut domain = add(&new_team().await?).await?;
+        FakeCloud::new(&app).fail(&mut domain).await;
+        app.travel(8.days());
+
+        let retried = Arc::new(AtomicBool::new(false));
+        let (seen, read) = (Arc::clone(&retried), domain.clone());
+        db::listen(move |query| {
+            if query.sql.contains("activated_at") && query.read && !seen.swap(true, Ordering::SeqCst) {
+                let mut other = read.clone();
+                meanwhile(async move { other.verify().await });
+            }
+        });
+
+        app.command("cloud-domains:prune")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("Removed 0 domains.");
+
+        assert!(retried.load(Ordering::SeqCst));
+        domain.refresh().await?;
+        assert_eq!(domain.state, State::Provisioning);
 
         Ok(())
     })
@@ -303,17 +376,29 @@ async fn parallel_work_stays_correct() -> laravel::Result<()> {
     Ok(())
 }
 
-async fn reset() -> laravel::Result<()> {
+async fn reset(app: &Application) -> laravel::Result<()> {
     db::table("cloud_domains").delete().await?;
     db::table("jobs").delete().await?;
+    // The deleted wakes still hold the locks of their minutes.
+    app.travel(1.hour());
 
     Ok(())
+}
+
+/// Counts the jobs that create a domain, and the wakes.
+async fn queued_jobs() -> laravel::Result<[u64; 2]> {
+    let jobs = |name: &str| db::table("jobs").filter(db::col("payload").like(format!("%{name}%")));
+
+    Ok([
+        jobs("cloud-domains.process").count().await?,
+        jobs("cloud-domains.wake").count().await?,
+    ])
 }
 
 async fn parallel_owners_get_a_hostname_only_once(app: &Application) -> laravel::Result<()> {
     let mut teams = Vec::new();
     app.scope(async || {
-        reset().await?;
+        reset(app).await?;
         for _ in 0..WORKERS {
             teams.push(new_team().await?);
         }
@@ -336,7 +421,7 @@ async fn parallel_owners_get_a_hostname_only_once(app: &Application) -> laravel:
     }
     assert_eq!(refused, WORKERS - 1);
     app.assert_database_count("cloud_domains", 1).await;
-    app.assert_database_count("jobs", 1).await;
+    assert_eq!(app.scope(queued_jobs).await?, [1, 1]);
 
     Ok(())
 }
@@ -344,7 +429,7 @@ async fn parallel_owners_get_a_hostname_only_once(app: &Application) -> laravel:
 async fn parallel_requests_make_one_domain_per_owner(app: &Application) -> laravel::Result<()> {
     let team = app
         .scope(async || {
-            reset().await?;
+            reset(app).await?;
 
             new_team().await
         })
@@ -360,7 +445,7 @@ async fn parallel_requests_make_one_domain_per_owner(app: &Application) -> larav
         result?;
     }
     app.assert_database_count("cloud_domains", 1).await;
-    app.assert_database_count("jobs", 1).await;
+    assert_eq!(app.scope(queued_jobs).await?, [1, 1]);
 
     Ok(())
 }
@@ -368,7 +453,7 @@ async fn parallel_requests_make_one_domain_per_owner(app: &Application) -> larav
 async fn parallel_workers_make_one_attempt(app: &Application) -> laravel::Result<()> {
     let (domain, http) = app
         .scope(async || {
-            reset().await?;
+            reset(app).await?;
             let http = client::fake().with("*", cloud_answer("domain-pending"));
 
             Ok::<_, laravel::Error>((add(&new_team().await?).await?, http))
@@ -403,7 +488,7 @@ async fn parallel_workers_make_one_attempt(app: &Application) -> laravel::Result
 /// the change anyway. MariaDB fails the transaction instead, so that the application tries it again.
 async fn a_removal_inside_a_transaction_sees_other_changes(app: &Application) -> laravel::Result<()> {
     app.scope(async || {
-        reset().await?;
+        reset(app).await?;
         let mut domain = add(&new_team().await?).await?;
         let id = domain.id;
 

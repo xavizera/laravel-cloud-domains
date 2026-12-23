@@ -31,6 +31,7 @@ type step struct {
 	Add    *struct{ Owner, Hostname, As, Error string }
 	Cloud  map[string][]any
 	Sync   bool
+	Work   bool
 	Verify string
 	Remove string
 	Orphan string
@@ -75,6 +76,7 @@ func TestScenarios(t *testing.T) {
 					listen[clouddomains.DomainActivated](s, "DomainActivated"),
 					listen[clouddomains.DomainDeactivated](s, "DomainDeactivated"),
 					listen[clouddomains.DomainNeedsAttention](s, "DomainNeedsAttention"),
+					listen[clouddomains.DomainNeedsOperator](s, "DomainNeedsOperator"),
 					listen[clouddomains.DomainRemoved](s, "DomainRemoved"),
 				}
 			}))
@@ -148,6 +150,8 @@ func (s *scenario) run(next step) {
 		}
 	case next.Sync:
 		s.client.Command("cloud-domains:sync").AssertSuccessful()
+		work(s.T, s.client)
+	case next.Work:
 		work(s.T, s.client)
 	case next.Verify != "":
 		domain := s.client.Find[clouddomains.Domain](s.claims[next.Verify])

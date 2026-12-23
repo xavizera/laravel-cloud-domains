@@ -171,7 +171,8 @@ func TestParallelOwnersGetAHostnameOnlyOnce(t *testing.T) {
 	})
 
 	equal(t, "refused", refused, workers-1)
-	client.AssertDatabaseCount("cloud_domains", 1).AssertDatabaseCount("jobs", 1)
+	// One job creates the domain, and the other one is its wake.
+	client.AssertDatabaseCount("cloud_domains", 1).AssertDatabaseCount("jobs", 2)
 }
 
 func TestParallelRequestsMakeOneDomainPerOwner(t *testing.T) {
@@ -184,7 +185,7 @@ func TestParallelRequestsMakeOneDomainPerOwner(t *testing.T) {
 		}
 	})
 
-	client.AssertDatabaseCount("cloud_domains", 1).AssertDatabaseCount("jobs", 1)
+	client.AssertDatabaseCount("cloud_domains", 1).AssertDatabaseCount("jobs", 2)
 }
 
 func TestParallelWorkersMakeOneAttempt(t *testing.T) {

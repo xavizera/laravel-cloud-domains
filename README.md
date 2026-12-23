@@ -47,16 +47,35 @@ Create an API token in your organization's settings. Limit it to one environment
 - `environment_domain.edit`
 - `environment_domain.delete`
 
-Then add it to your environment, along with the ID of the environment that serves your customers:
+Then add it to your environment:
 
 ```ini
 LARAVEL_CLOUD_API_TOKEN=""
-LARAVEL_CLOUD_ENVIRONMENT_ID=
 ```
 
 Keep the quotes around the token, because it contains a `|`.
 
-Tokens expire. When one does, the domains that are already active keep working, but new ones stop connecting until you replace it. `php artisan cloud-domains:status` tells you when that happens, and exits with an error so that you can monitor it.
+On Laravel Cloud, the package finds the ID of the environment by itself. Set `LARAVEL_CLOUD_ENVIRONMENT_ID` only to use another environment, or if `cloud-domains:status` says that the ID is missing.
+
+Check the connection:
+
+```bash
+php artisan cloud-domains:status
+```
+
+This lists the environment's domains once, which tests the token and the environment ID. It can't test the permission to create, edit or delete domains. It also shows how many domains are in each state, and the problems that you need to fix. It exits with an error if there are any, so that you can monitor it.
+
+Tokens expire. When one does, the domains that are already active keep working, but new ones stop connecting until you replace it. To hear about that, [listen for `DomainNeedsOperator`](#know-when-you-have-to-act).
+
+### Run the scheduler and a queue
+
+The package checks domains from queued jobs. It also schedules `cloud-domains:sync` every hour, for checks that are more than 15 minutes away and for jobs that were lost. You don't have to schedule it yourself, but the scheduler has to run.
+
+If your environment scales to zero, use a managed queue. The hourly sync wakes a sleeping environment, which then stays awake for its sleep timeout. Queued jobs don't wake it, but a managed queue runs on its own compute. With your own worker in a sleeping environment, checks wait until it wakes, at the latest for the hourly sync.
+
+FIFO queues can't delay a job. If yours is one, set `CLOUD_DOMAINS_QUEUE` to the name of a standard queue.
+
+### Check the price
 
 Laravel Cloud may charge for custom domains. Check [its pricing](https://cloud.laravel.com/pricing) before you offer them to your customers.
 
@@ -118,22 +137,18 @@ The package leaves ownership checks to you. The first tenant to add a domain hol
 
 Reserve your own domains in the [configuration](#configuration).
 
-Failed setups keep the hostname until someone removes them. To clean up only those that never connected, check `activated_at` too. Recheck each domain under a lock before removing it, because the customer may have retried setup in the meantime.
+Failed setups keep the hostname until someone removes them. This command removes the domains that need attention, never connected, and haven't changed for 7 days. Use `--days` to choose another number:
+
+```bash
+php artisan cloud-domains:prune --days=30
+```
+
+The package never runs it by itself. To run it every day, schedule it in `routes/console.php`:
 
 ```php
-use Xavizera\CloudDomains\Domain;
-use Xavizera\CloudDomains\Enums\DomainState;
+use Illuminate\Support\Facades\Schedule;
 
-$eligible = Domain::query()
-    ->where('state', DomainState::NeedsAttention)
-    ->whereNull('activated_at')
-    ->where('updated_at', '<', now()->subWeek());
-
-foreach ((clone $eligible)->select('id')->lazyById() as $candidate) {
-    $candidate->getConnection()->transaction(function () use ($eligible, $candidate) {
-        (clone $eligible)->lockForUpdate()->find($candidate->id)?->remove();
-    }, attempts: 3);
-}
+Schedule::command('cloud-domains:prune')->daily();
 ```
 
 ### Follow its progress
@@ -158,6 +173,23 @@ foreach ((clone $eligible)->select('id')->lazyById() as $candidate) {
 If Laravel Cloud can't be reached or gives no clear answer, active domains keep resolving and the package tries again later. A domain stops resolving only when you remove it, or when Laravel Cloud confirms that it's gone. Active domains are checked once a day, so that can take a day to notice.
 
 These events are dispatched as things change: `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved`.
+
+### Know when you have to act
+
+`DomainNeedsOperator` is dispatched when a domain can't continue until you fix something, such as an expired token. Use it to alert yourself, and never show it to customers:
+
+```php
+use Xavizera\CloudDomains\Events\DomainNeedsOperator;
+
+Event::listen(function (DomainNeedsOperator $event) {
+    Log::critical('A custom domain needs you.', [
+        'hostname' => $event->domain->hostname,
+        'problem' => $event->domain->operator_error?->value,
+    ]);
+});
+```
+
+There is one event for each affected domain, so an expired token can cause many. The same problem isn't reported again until it's solved or another one replaces it. `php artisan cloud-domains:status` explains each problem.
 
 ### Find the tenant for a request
 
@@ -201,6 +233,13 @@ $team->customDomains->each->remove();
 php artisan vendor:publish --tag=cloud-domains-config
 ```
 
+- **`environment`:** the ID of the environment that serves your customers. If you published this file before the package could find the ID by itself, replace that line:
+
+  ```php
+  'environment' => filled(env('LARAVEL_CLOUD_ENVIRONMENT_ID'))
+      ? env('LARAVEL_CLOUD_ENVIRONMENT_ID')
+      : env('LARAVEL_CLOUD_ENV_UUID'),
+  ```
 - **`reserved`:** hostnames your customers may not add, such as your own. The host of `APP_URL` and every `*.laravel.cloud` host are always reserved.
 - **`database`** and **`queue`:** the connections to use. If each tenant has its own database, use your central one.
 

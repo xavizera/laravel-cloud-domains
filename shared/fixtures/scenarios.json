@@ -302,6 +302,155 @@
       ]
     },
     {
+      "name": "queued jobs follow a new domain without the scheduler",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "work": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "work": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": []
+          }
+        },
+        {
+          "travel": 2
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-pending-tls"
+            ]
+          }
+        },
+        {
+          "work": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_tls",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 2
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "work": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainActivated"
+            ],
+            "requests": [
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 10
+        },
+        {
+          "work": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": []
+          }
+        }
+      ]
+    },
+    {
       "name": "the same owner gets the same claim for case variants",
       "steps": [
         {
@@ -809,7 +958,9 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [],
+            "events": [
+              "DomainNeedsOperator"
+            ],
             "requests": [
               "create"
             ]
@@ -871,6 +1022,182 @@
               "list"
             ],
             "keys": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "the operator hears about each problem once",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              401
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": "unauthorized"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainNeedsOperator"
+            ],
+            "requests": [
+              "create"
+            ]
+          }
+        },
+        {
+          "travel": 60
+        },
+        {
+          "cloud": {
+            "create": [
+              403
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": "unauthorized"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create"
+            ]
+          }
+        },
+        {
+          "travel": 60
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              403
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": "unauthorized"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainNeedsOperator"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 60
+        },
+        {
+          "cloud": {
+            "list": [
+              404
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": "environment_unavailable"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainNeedsOperator"
+            ],
+            "requests": [
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 60
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainActivated"
+            ],
+            "requests": [
+              "list"
+            ]
           }
         }
       ]
@@ -2406,7 +2733,8 @@
               "portal.example.com": null
             },
             "events": [
-              "DomainDeactivated"
+              "DomainDeactivated",
+              "DomainNeedsOperator"
             ],
             "requests": [
               "delete",
@@ -2544,7 +2872,9 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [],
+            "events": [
+              "DomainNeedsOperator"
+            ],
             "requests": [
               "create",
               "list"
@@ -2712,7 +3042,9 @@
             "resolves_to": {
               "portal.example.com": "team:1"
             },
-            "events": [],
+            "events": [
+              "DomainNeedsOperator"
+            ],
             "requests": []
           }
         },
@@ -2784,7 +3116,9 @@
             "resolves_to": {
               "portal.example.com": null
             },
-            "events": [],
+            "events": [
+              "DomainNeedsOperator"
+            ],
             "requests": [
               "create",
               "list"
@@ -2864,6 +3198,7 @@
               "portal.example.com": null
             },
             "events": [
+              "DomainNeedsOperator",
               "DomainRemoved"
             ],
             "requests": [

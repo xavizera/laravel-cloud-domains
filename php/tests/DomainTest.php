@@ -3,13 +3,18 @@
 namespace Xavizera\CloudDomains\Tests;
 
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Request;
+use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use Xavizera\CloudDomains\Cloud\Action;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\CloudDomains;
@@ -20,11 +25,13 @@ use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Enums\OperatorError;
 use Xavizera\CloudDomains\Events\DomainActivated;
 use Xavizera\CloudDomains\Events\DomainDeactivated;
+use Xavizera\CloudDomains\Events\DomainNeedsOperator;
 use Xavizera\CloudDomains\Events\DomainRemoved;
 use Xavizera\CloudDomains\Exceptions\HostnameUnavailable;
 use Xavizera\CloudDomains\Exceptions\InvalidHostname;
 use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 use Xavizera\CloudDomains\Http\Middleware\ResolveCustomDomain;
+use Xavizera\CloudDomains\Jobs\WakeDomains;
 
 final class DomainTest extends TestCase
 {
@@ -72,39 +79,77 @@ final class DomainTest extends TestCase
     }
 
     #[Test]
-    public function cleaning_up_failed_setups_keeps_previously_active_domains(): void
+    public function pruning_removes_only_old_setups_that_never_connected(): void
+    {
+        $this->freezeSecond();
+
+        $domain = fn (string $name, array $changes = []) => tap(
+            $this->team()->addCustomDomain("{$name}.example.com"),
+            fn (Domain $domain) => $domain->forceFill($changes + [
+                'state' => DomainState::NeedsAttention,
+                'next_check_at' => null,
+                'updated_at' => now()->subDays(7),
+            ])->save(),
+        );
+
+        $old = $domain('old');
+        $recent = $domain('recent', ['updated_at' => now()->subDays(7)->addSecond()]);
+        $connected = $domain('connected', ['activated_at' => now()->subYear()]);
+        $pending = $domain('pending', ['state' => DomainState::PendingDns]);
+
+        $this->artisan('cloud-domains:prune')->expectsOutputToContain('Removed 1 domain.')->assertSuccessful();
+
+        $states = fn () => array_map(fn (Domain $domain) => $domain->fresh()?->state, [$old, $recent, $connected, $pending]);
+        $this->assertSame([DomainState::Removing, DomainState::NeedsAttention, DomainState::NeedsAttention, DomainState::PendingDns], $states());
+
+        $this->artisan('cloud-domains:prune', ['--days' => '6'])->expectsOutputToContain('Removed 1 domain.')->assertSuccessful();
+        $this->artisan('cloud-domains:prune', ['--days' => '1'])->expectsOutputToContain('Removed 0 domains.')->assertSuccessful();
+
+        $this->assertSame([DomainState::Removing, DomainState::Removing, DomainState::NeedsAttention, DomainState::PendingDns], $states());
+
+        // Nothing was created on Laravel Cloud, so the normal removal only has to free the hostname.
+        $pending->delete();
+        $this->work();
+        $this->assertModelMissing($old);
+    }
+
+    #[Test]
+    public function pruning_keeps_a_setup_that_was_retried_after_it_was_selected(): void
     {
         $fake = CloudDomains::fake();
-        $team = $this->team();
-        $failed = $fake->fail($team->addCustomDomain('failed.example.com'));
-        $retried = $fake->fail($team->addCustomDomain('retried.example.com'));
-        $active = $fake->activate($team->addCustomDomain('portal.example.com'));
-        $this->app->make(CloudClient::class)->delete((string) $active->cloud_id);
-
-        $this->travel(1)->day();
-        $this->app->make(DomainLifecycle::class)->poll();
-        $this->assertSame(DomainState::NeedsAttention, $active->refresh()->state);
-
+        $domain = $fake->fail($this->team()->addCustomDomain('portal.example.com'));
         $this->travel(8)->days();
-        $eligible = Domain::query()
-            ->where('state', DomainState::NeedsAttention)
-            ->whereNull('activated_at')
-            ->where('updated_at', '<', now()->subWeek());
 
-        foreach ((clone $eligible)->select('id')->lazyById() as $candidate) {
-            if ($candidate->is($retried)) {
-                $retried->verify();
-                $fake->activate($retried);
+        $retried = false;
+        DB::listen(function (QueryExecuted $query) use ($domain, &$retried) {
+            if (! $retried && str_contains($query->sql, 'activated_at')) {
+                $retried = true;
+                $domain->verify();
             }
+        });
 
-            $candidate->getConnection()->transaction(function () use ($eligible, $candidate) {
-                (clone $eligible)->lockForUpdate()->find($candidate->id)?->remove();
-            }, attempts: 3);
-        }
+        $this->artisan('cloud-domains:prune')->expectsOutputToContain('Removed 0 domains.')->assertSuccessful();
 
-        $this->assertSame(DomainState::Removing, $failed->refresh()->state);
-        $this->assertSame(DomainState::Active, $retried->refresh()->state);
-        $this->assertSame(DomainState::NeedsAttention, $active->refresh()->state);
+        $this->assertTrue($retried);
+        $this->assertSame(DomainState::Provisioning, $domain->refresh()->state);
+    }
+
+    #[Test]
+    #[TestWith(['0'])]
+    #[TestWith(['-1'])]
+    #[TestWith(['1.5'])]
+    #[TestWith(['week'])]
+    #[TestWith([''])]
+    public function pruning_needs_a_whole_number_of_days(string $days): void
+    {
+        $domain = CloudDomains::fake()->fail($this->team()->addCustomDomain('portal.example.com'));
+        $this->travel(1)->year();
+
+        $this->artisan('cloud-domains:prune', ['--days' => $days])
+            ->expectsOutputToContain('--days must be a whole number of at least 1.')
+            ->assertFailed();
+
+        $this->assertSame(DomainState::NeedsAttention, $domain->refresh()->state);
     }
 
     #[Test]
@@ -227,15 +272,39 @@ final class DomainTest extends TestCase
 
         $this->get('https://portal.example.com/')->assertExactJson(['id' => $domain->id]);
         $this->get('https://other.example.com/')->assertExactJson(['id' => null]);
+        $this->get('https://app.example.net/')->assertExactJson(['id' => null]);
     }
 
     #[Test]
-    public function the_sync_runs_every_minute_and_needs_configuration(): void
+    public function the_applications_own_hosts_resolve_to_nothing_without_a_query(): void
+    {
+        $domain = CloudDomains::fake()->activate($this->team()->addCustomDomain('portal.example.com'));
+        config(['cloud-domains.reserved' => ['*.example.com']]);
+
+        DB::enableQueryLog();
+
+        foreach (['app.example.net', 'APP.example.net.', 'my-app.laravel.cloud'] as $hostname) {
+            $this->assertNull(CloudDomains::resolve($hostname));
+        }
+
+        $this->assertSame([], DB::getQueryLog());
+
+        // This one connected before the application reserved it.
+        $this->assertTrue(CloudDomains::resolve('portal.example.com')?->is($domain));
+
+        // Only the exact host of APP_URL is the application's own.
+        DB::flushQueryLog();
+        $this->assertNull(CloudDomains::resolve('x.app.example.net'));
+        $this->assertCount(1, DB::getQueryLog());
+    }
+
+    #[Test]
+    public function the_sync_runs_hourly_and_needs_configuration(): void
     {
         $events = collect($this->app->make(Schedule::class)->events())
             ->filter(fn ($event) => str_contains((string) $event->command, 'cloud-domains:sync'));
 
-        $this->assertSame(['* * * * *'], $events->pluck('expression')->values()->all());
+        $this->assertSame(['0 * * * *'], $events->pluck('expression')->values()->all());
 
         config(['cloud-domains.token' => null]);
 
@@ -256,6 +325,55 @@ final class DomainTest extends TestCase
             $this->fail('The domain was added.');
         } catch (MissingConfiguration) {
             $this->assertSame([0, 0], [DB::table('cloud_domains')->count(), DB::table('jobs')->count()]);
+        }
+    }
+
+    #[Test]
+    #[TestWith([null, 'env-1', 'Set LARAVEL_CLOUD_API_TOKEN.'])]
+    #[TestWith(['token', ' ', 'Set LARAVEL_CLOUD_ENVIRONMENT_ID.'])]
+    #[TestWith(['', null, 'Set LARAVEL_CLOUD_API_TOKEN and LARAVEL_CLOUD_ENVIRONMENT_ID.'])]
+    public function errors_name_only_the_missing_settings(?string $token, ?string $environment, string $message): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        config(['cloud-domains.token' => $token, 'cloud-domains.environment' => $environment]);
+        $lifecycle = $this->app->make(DomainLifecycle::class);
+
+        foreach ([
+            fn () => $this->team()->addCustomDomain('other.example.com'),
+            fn () => $lifecycle->process($domain),
+            fn () => $lifecycle->refresh($domain),
+            fn () => $lifecycle->poll(),
+            fn () => (new WakeDomains(0))->handle($lifecycle),
+        ] as $callback) {
+            try {
+                $callback();
+                $this->fail('Nothing was reported.');
+            } catch (MissingConfiguration $e) {
+                $this->assertSame($message, $e->getMessage());
+            }
+        }
+
+        $this->assertSame(1, Artisan::call('cloud-domains:sync'));
+        $this->assertSame("ERROR  {$message}", trim(Artisan::output()));
+    }
+
+    #[Test]
+    #[TestWith(['env-1', 'env-2', 'env-1'])]
+    #[TestWith([null, 'env-2', 'env-2'])]
+    #[TestWith(['', 'env-2', 'env-2'])]
+    #[TestWith([" \t ", 'env-2', 'env-2'])]
+    #[TestWith(['env-1', null, 'env-1'])]
+    #[TestWith([null, null, null])]
+    public function the_environment_id_has_a_fallback(?string $id, ?string $uuid, ?string $expected): void
+    {
+        $before = $_SERVER;
+        unset($_SERVER['LARAVEL_CLOUD_ENVIRONMENT_ID'], $_SERVER['LARAVEL_CLOUD_ENV_UUID']);
+        $_SERVER += array_filter(['LARAVEL_CLOUD_ENVIRONMENT_ID' => $id, 'LARAVEL_CLOUD_ENV_UUID' => $uuid], is_string(...));
+
+        try {
+            $this->assertSame($expected, (require __DIR__.'/../config/cloud-domains.php')['environment']);
+        } finally {
+            $_SERVER = $before;
         }
     }
 
@@ -349,6 +467,7 @@ final class DomainTest extends TestCase
     #[Test]
     public function the_status_command_shows_problems_to_the_operator(): void
     {
+        Http::fake(['*' => Http::response(['data' => []])]);
         $domain = $this->team()->addCustomDomain('portal.example.com');
 
         $this->artisan('cloud-domains:status')->assertSuccessful();
@@ -359,6 +478,51 @@ final class DomainTest extends TestCase
             ->expectsOutputToContain('portal.example.com')
             ->doesntExpectOutputToContain('secret-api-token')
             ->assertFailed();
+
+        $domain->update(['operator_error' => OperatorError::EnvironmentMismatch]);
+
+        $this->artisan('cloud-domains:status')
+            ->expectsOutputToContain('This domain belongs to another environment than the one your application uses.')
+            ->assertFailed();
+    }
+
+    #[Test]
+    #[TestWith([200, 'Connected', 0])]
+    #[TestWith([401, 'Laravel Cloud refused the request. Check the token\'s expiry and permissions, and your organization\'s billing.', 1])]
+    #[TestWith([403, 'Laravel Cloud refused the request. Check the token\'s expiry and permissions, and your organization\'s billing.', 1])]
+    #[TestWith([404, 'The token can\'t reach the environment.', 1])]
+    #[TestWith([422, 'Laravel Cloud rejected the request. Update this package, or report the problem.', 1])]
+    #[TestWith([429, 'No answer. Try again later.', 0])]
+    #[TestWith([500, 'No answer. Try again later.', 0])]
+    #[TestWith([null, 'No answer. Try again later.', 0])]
+    public function the_status_command_tests_the_connection(?int $status, string $text, int $exit): void
+    {
+        $this->team()->addCustomDomain('portal.example.com');
+        $before = [DB::table('cloud_domains')->get(), DB::table('jobs')->get()];
+
+        Event::fake([DomainNeedsOperator::class]);
+        Http::fake(['*' => $status === null ? Http::failedConnection() : Http::response(['data' => []], $status)]);
+
+        $this->assertSame($exit, Artisan::call('cloud-domains:status'));
+        $this->assertMatchesRegularExpression('/^ *Laravel Cloud \.* '.preg_quote($text, '/').' *$/m', Artisan::output());
+
+        Http::assertSentCount(1);
+        Http::assertSent(fn (Request $request) => $request->method() === 'GET'
+            && str_starts_with($request->url(), 'https://cloud.laravel.com/api/environments/env-1/domains'));
+        Event::assertNotDispatched(DomainNeedsOperator::class);
+        $this->assertEquals($before, [DB::table('cloud_domains')->get(), DB::table('jobs')->get()]);
+    }
+
+    #[Test]
+    #[DataProvider('settings')]
+    public function the_status_command_sends_nothing_when_a_setting_is_missing(string $setting, ?string $value): void
+    {
+        Http::fake();
+        config([$setting => $value]);
+
+        $this->artisan('cloud-domains:status')->expectsOutputToContain('Not checked')->assertFailed();
+
+        Http::assertNothingSent();
     }
 
     #[Test]
@@ -401,6 +565,130 @@ final class DomainTest extends TestCase
         $this->app->make(DomainLifecycle::class)->poll();
 
         $this->assertSame('00:01:00', $domain->refresh()->next_check_at?->toTimeString());
+    }
+
+    #[Test]
+    #[TestWith(['00:00:20', '00:00:20', '00:01:01'])]
+    #[TestWith(['00:00:20', '00:01:00', '00:01:01'])]
+    #[TestWith(['00:00:20', '00:01:01', '00:02:01'])]
+    #[TestWith(['00:01:00', '00:01:00', '00:02:01'])]
+    #[TestWith(['00:05:20', '00:01:00', '00:06:01'])]
+    #[TestWith(['00:00:01', '00:15:00', '00:15:01'])]
+    #[TestWith(['00:00:00', '00:15:00', null])]
+    #[TestWith(['00:00:30', '00:15:30', null])]
+    #[TestWith(['00:00:30', '01:00:30', null])]
+    public function a_wake_runs_just_after_a_minute_starts_and_never_waits_over_15_minutes(string $now, string $due, ?string $runs): void
+    {
+        $this->travelTo("2026-01-01 {$now}");
+
+        WakeDomains::arm(Carbon::parse("2026-01-01 {$due}"));
+
+        $this->assertSame($runs === null ? [] : [$runs], $this->wakes());
+    }
+
+    #[Test]
+    public function wakes_for_the_same_minute_are_queued_once(): void
+    {
+        $this->travelTo('2026-01-01 00:00:01');
+        WakeDomains::arm(Carbon::parse('2026-01-01 00:15:00'));
+
+        // The lock lasts as long as the longest delay.
+        $this->travelTo('2026-01-01 00:14:59');
+        WakeDomains::arm(Carbon::parse('2026-01-01 00:15:00'));
+        $this->assertSame(['00:15:01'], $this->wakes());
+
+        $this->travelTo('2026-01-01 00:15:00');
+        $this->work();
+        $this->assertSame(['00:15:01'], $this->wakes());
+
+        // A late worker still runs it. Nothing is due, so it queues nothing.
+        $this->travelTo('2026-01-01 00:40:00');
+        $this->work();
+        $this->assertSame(0, DB::table('jobs')->count());
+    }
+
+    #[Test]
+    public function a_wake_that_finds_work_queues_the_next_one(): void
+    {
+        $this->travelTo('2026-01-01 00:00:20');
+        Http::fake(['*' => Http::response(status: 500)]);
+
+        $this->team()->addCustomDomain('a.example.com');
+        $this->team()->addCustomDomain('b.example.com');
+        $this->assertSame(['00:01:01'], $this->wakes());
+
+        // The jobs that adding queued are lost.
+        DB::table('jobs')->where('payload', 'like', '%ProcessDomain%')->delete();
+        $this->travel(6)->minutes();
+        $this->work();
+
+        // The checks failed, so they are due again in five minutes.
+        Http::assertSentCount(2);
+        $this->assertSame(['00:07:01', '00:12:01'], $this->wakes());
+
+        $this->travelTo('2026-01-01 00:07:01');
+        $this->work();
+        $this->assertSame(['00:12:01'], $this->wakes());
+    }
+
+    #[Test]
+    public function a_wake_is_queued_only_after_the_callers_transaction_commits(): void
+    {
+        $this->travelTo('2026-01-01 00:00:20');
+
+        DB::beginTransaction();
+        $this->team()->addCustomDomain('portal.example.com');
+        $this->assertSame([], $this->wakes());
+        DB::rollBack();
+
+        $this->assertSame([], $this->wakes());
+
+        // The rollback left no lock behind.
+        DB::beginTransaction();
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $this->assertSame([], $this->wakes());
+        DB::commit();
+
+        $this->assertSame(['00:01:01'], $this->wakes());
+
+        DB::table('jobs')->delete();
+        $this->travel(1)->minute();
+
+        DB::transaction(function () use ($domain) {
+            $domain->remove();
+            $this->assertSame([], $this->wakes());
+        });
+
+        $this->assertSame(['00:02:01'], $this->wakes());
+    }
+
+    #[Test]
+    public function a_connection_that_ignores_delays_does_not_loop(): void
+    {
+        config(['queue.default' => 'sync']);
+        $this->travelTo('2026-01-01 00:00:20');
+
+        $wakes = 0;
+        Event::listen(function (JobProcessing $event) use (&$wakes) {
+            $wakes += (int) ($event->job->resolveName() === WakeDomains::class);
+            $this->assertLessThan(20, $wakes);
+        });
+
+        CloudDomains::fake();
+        $domains = array_map(fn (string $name) => $this->team()->addCustomDomain("{$name}.example.com"), ['a', 'b', 'c']);
+
+        foreach ($domains as $domain) {
+            $this->assertSame(DomainState::PendingDns, $domain->refresh()->state);
+        }
+
+        // All of them are due at once.
+        $this->travel(20)->minutes();
+        $this->artisan('cloud-domains:sync')->assertSuccessful();
+        $this->assertSame(['00:25:20'], Domain::query()->get()->map(fn (Domain $domain) => $domain->next_check_at?->toTimeString())->unique()->all());
+
+        $domains[0]->remove();
+        $this->assertModelMissing($domains[0]);
+        $this->assertGreaterThan(0, $wakes);
     }
 
     private function assertUnavailable(callable $callback): void

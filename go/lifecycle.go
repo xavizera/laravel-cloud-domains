@@ -41,29 +41,37 @@ type newEvent func(domain Domain) any
 func activated(domain Domain) any      { return DomainActivated{Domain: domain} }
 func deactivated(domain Domain) any    { return DomainDeactivated{Domain: domain} }
 func needsAttention(domain Domain) any { return DomainNeedsAttention{Domain: domain} }
+func needsOperator(domain Domain) any  { return DomainNeedsOperator{Domain: domain} }
 
-// sync queues the checks that are due.
 func (c *CloudDomains) sync(ctx context.Context) error {
+	_, err := c.dispatchDue(ctx)
+
+	return err
+}
+
+// dispatchDue queues the checks that are due, and reports whether there were
+// any.
+func (c *CloudDomains) dispatchDue(ctx context.Context) (bool, error) {
 	if err := c.configured(); err != nil {
-		return err
+		return false, err
 	}
 
 	ids, err := due(ctx, processedStates).OrderBy("next_check_at").Pluck[uuid.UUID](ctx, "id")
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, id := range ids {
 		if err := c.dispatch(ctx, processDomain{DomainID: id.String()}); err != nil {
-			return err
+			return false, err
 		}
 	}
 
 	poll, err := due(ctx, polledStates).Exists(ctx)
 	if err != nil || !poll {
-		return err
+		return len(ids) > 0, err
 	}
 
-	return c.dispatch(ctx, pollDomains{})
+	return true, c.dispatch(ctx, pollDomains{})
 }
 
 func (c *CloudDomains) requestCheck(ctx context.Context, domain *Domain) error {
@@ -123,6 +131,47 @@ func (c *CloudDomains) requestRemoval(ctx context.Context, domain *Domain) error
 	}
 
 	return c.dispatch(ctx, processDomain{DomainID: domain.ID.String()})
+}
+
+// prune removes the domains that never connected and haven't changed for a
+// number of days, and returns how many.
+func (c *CloudDomains) prune(ctx context.Context, days int) (int, error) {
+	cutoff := date.Now(ctx).UTC().AddDate(0, 0, -days)
+	eligible := func() *model.Builder[Domain] {
+		return model.Query[Domain]().
+			WhereEq("state", StateNeedsAttention).
+			WhereNull("activated_at").
+			WhereLe("updated_at", cutoff)
+	}
+
+	ids, err := eligible().Pluck[uuid.UUID](ctx, "id")
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, id := range ids {
+		found := false
+		if err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {
+			// The customer may have started the setup again since the domain was selected.
+			domain, err := eligible().LockForUpdate().Find(ctx, id)
+			found = err == nil
+			if db.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+
+			return c.requestRemoval(ctx, &domain)
+		}); err != nil {
+			return removed, err
+		}
+		if found {
+			removed++
+		}
+	}
+
+	return removed, nil
 }
 
 // process takes the next step of a domain that is waiting for this package.
@@ -522,11 +571,11 @@ func stateFor(hostname, ssl, origin *string) (State, *Reason) {
 	}
 }
 
-// nextPendingCheck checks a new setup at every sync, because most customers
+// nextPendingCheck checks a new setup every minute, because most customers
 // publish their records right away.
 func nextPendingCheck(domain *Domain, now time.Time) time.Time {
 	if domain.CreateSentAt != nil && domain.CreateSentAt.Add(fastWindow).After(now) {
-		// The sync runs at the start of a minute, so a full minute from now would miss the next one.
+		// Wakes run at the start of a minute, so a full minute from now would miss the next one.
 		return now.Truncate(time.Minute).Add(time.Minute)
 	}
 
@@ -535,9 +584,7 @@ func nextPendingCheck(domain *Domain, now time.Time) time.Time {
 
 func (c *CloudDomains) postpone(ctx context.Context, domain *Domain, result cloud.Result) error {
 	switch result.Action {
-	case cloud.PaginationLimit:
-		return c.stop(ctx, domain, OperatorErrorPaginationLimitExceeded)
-	case cloud.Operator:
+	case cloud.PaginationLimit, cloud.Operator:
 		return c.stop(ctx, domain, operatorError(result))
 	}
 
@@ -558,10 +605,12 @@ func (c *CloudDomains) stop(ctx context.Context, domain *Domain, problem Operato
 }
 
 func operatorError(result cloud.Result) OperatorError {
-	switch result.Status {
-	case 401, 403:
+	switch {
+	case result.Action == cloud.PaginationLimit:
+		return OperatorErrorPaginationLimitExceeded
+	case result.Status == 401, result.Status == 403:
 		return OperatorErrorUnauthorized
-	case 404:
+	case result.Status == 404:
 		return OperatorErrorEnvironmentUnavailable
 	default:
 		return OperatorErrorRequestRejected
@@ -585,21 +634,35 @@ func (c *CloudDomains) update(ctx context.Context, domain *Domain, changes db.Va
 	var updated Domain
 	ok, err := locked(ctx, domain, func(ctx context.Context, current *Domain) error {
 		wasNotReady := current.notReady()
+		var knownProblem OperatorError
+		if current.OperatorError != nil {
+			knownProblem = *current.OperatorError
+		}
 		if err := model.Update(ctx, current, changes); err != nil {
 			return err
 		}
 		updated = *current
-		if wasNotReady && updated.notReady() {
-			// This loss of readiness was already reported.
-			return nil
+
+		var events []newEvent
+		if !wasNotReady || !updated.notReady() {
+			// Otherwise, this loss of readiness was already reported.
+			events = append(events, announce...)
 		}
-		for _, newEvent := range announce {
+		if updated.OperatorError != nil && *updated.OperatorError != knownProblem {
+			events = append(events, needsOperator)
+		}
+		for _, newEvent := range events {
 			if newEvent == nil {
 				continue
 			}
 			if err := event.Dispatch(ctx, newEvent(updated)); err != nil {
 				return err
 			}
+		}
+
+		// After the events, because the sync connection runs the wake right away.
+		if next, ok := changes["next_check_at"].(time.Time); ok {
+			return c.wakeFor(ctx, next)
 		}
 
 		return nil

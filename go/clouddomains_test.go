@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -227,7 +230,7 @@ func TestSecretsStayOutOfJobsAndJSON(t *testing.T) {
 	client := newApp(t)
 	domain := add(t, client, newTeam(t, client), "portal.example.com")
 
-	payload, err := db.Table("jobs").Value[string](client.Context(), "payload")
+	payload, err := db.Table("jobs").OrderBy("id").Value[string](client.Context(), "payload")
 	must(t, err)
 	if !strings.Contains(payload, domain.ID.String()) || strings.Contains(payload, secret) {
 		t.Fatalf("got payload %s", payload)
@@ -241,6 +244,60 @@ func TestSecretsStayOutOfJobsAndJSON(t *testing.T) {
 			t.Errorf("the JSON shows %s: %s", hidden, encoded)
 		}
 	}
+}
+
+func TestTheApplicationsOwnHostsResolveToNothingWithoutAQuery(t *testing.T) {
+	queries := 0
+	configured := options(func(config *clouddomains.Config) { config.Reserved = []string{"reserved.example.com"} })
+	configured.QueryListener = func(context.Context, db.ExecutedQuery) { queries++ }
+	client := laraveltest.New(t, configured, environment, laraveltest.RefreshDatabase, laraveltest.Queue("database"))
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	clouddomainstest.New(t, client).Activate(domain)
+	// This one connected before the application reserved it.
+	must(t, model.Update(client.Context(), domain, db.Values{"hostname": "reserved.example.com"}))
+
+	queries = 0
+	for _, hostname := range []string{"app.example.net", "APP.example.net.", "my-app.laravel.cloud", "localhost"} {
+		equal(t, hostname, resolve(t, client, hostname), nil)
+	}
+	equal(t, "queries", queries, 0)
+
+	equal(t, "reserved", resolve(t, client, "reserved.example.com").ID, domain.ID)
+
+	// Only the exact host of APP_URL is the application's own.
+	queries = 0
+	equal(t, "subdomain", resolve(t, client, "x.app.example.net"), nil)
+	equal(t, "queries", queries, 1)
+}
+
+func TestTheMiddlewareFindsTheDomain(t *testing.T) {
+	routes := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Routes.Web = func(route *routing.Router, _ *config.Config) {
+			show := func(r *web.Request) *web.Response {
+				domain := clouddomains.CustomDomain(r)
+				if domain == nil {
+					return web.Text("none")
+				}
+
+				return web.Text(domain.Hostname + " of team " + domain.OwnerID)
+			}
+			route.Get("/", show).Middleware(clouddomains.ResolveCustomDomain{})
+			route.Get("/without", show)
+		}
+	})
+	client := newApp(t, routes)
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	clouddomainstest.New(t, client).Activate(domain)
+
+	client.Get("https://portal.example.com/").AssertOK().AssertSee("portal.example.com of team " + domain.OwnerID)
+	client.Get("https://other.example.com/").AssertOK().AssertSee("none")
+	client.Get("https://app.example.net/").AssertOK().AssertSee("none")
+	client.Get("https://portal.example.com/without").AssertOK().AssertSee("none")
+
+	// Without its table, the query fails.
+	broken := laraveltest.New(t, options(), environment, laraveltest.Env(map[string]string{"DATABASE_URL": "sqlite::memory:"}), routes)
+	broken.Get("https://portal.example.com/").AssertStatus(500)
+	broken.Get("https://app.example.net/").AssertOK()
 }
 
 func TestAHandlerResolvesTheRequestHost(t *testing.T) {
@@ -266,27 +323,64 @@ func TestAHandlerResolvesTheRequestHost(t *testing.T) {
 	client.Get("https://other.example.com/").AssertOK().AssertSee("unknown")
 }
 
-func TestTheSyncRunsEveryMinuteAndNeedsConfiguration(t *testing.T) {
+func TestTheSyncRunsHourlyAndNeedsConfiguration(t *testing.T) {
 	newApp(t).Command("schedule:list").AssertSuccessful().
 		AssertOutputContains("cloud-domains:sync").
-		AssertOutputContains("* * * * *")
+		AssertOutputContains("0 * * * *")
 
-	for setting, configure := range map[string]func(*clouddomains.Config){
-		"missing token":       func(c *clouddomains.Config) { c.Token = "" },
-		"blank token":         func(c *clouddomains.Config) { c.Token = " \t " },
-		"missing environment": func(c *clouddomains.Config) { c.Environment = "" },
-		"blank environment":   func(c *clouddomains.Config) { c.Environment = " \t " },
+	const token, environmentID = "LARAVEL_CLOUD_API_TOKEN", "LARAVEL_CLOUD_ENVIRONMENT_ID"
+	for setting, test := range map[string]struct {
+		configure func(*clouddomains.Config)
+		message   string
+	}{
+		"missing token":       {func(c *clouddomains.Config) { c.Token = "" }, "set " + token},
+		"blank token":         {func(c *clouddomains.Config) { c.Token = " \t " }, "set " + token},
+		"missing environment": {func(c *clouddomains.Config) { c.Environment = "" }, "set " + environmentID},
+		"blank environment":   {func(c *clouddomains.Config) { c.Environment = " \t " }, "set " + environmentID},
+		"both missing":        {func(c *clouddomains.Config) { c.Token, c.Environment = "", "" }, "set " + token + " and " + environmentID},
 	} {
-		client := laraveltest.New(t, options(configure), environment, laraveltest.RefreshDatabase, laraveltest.Queue("database"))
-		team := newTeam(t, client)
+		t.Run(setting, func(t *testing.T) {
+			client := laraveltest.New(t, options(test.configure), environment, laraveltest.RefreshDatabase, laraveltest.Queue("database"))
+			fake := httpclienttest.New(client)
+			team := newTeam(t, client)
 
-		client.Command("cloud-domains:sync").AssertFailed().AssertErrorOutputContains("LARAVEL_CLOUD_API_TOKEN")
-		client.Command("cloud-domains:status").AssertFailed().AssertOutputContains("Missing")
+			client.Command("cloud-domains:sync").AssertFailed().AssertErrorOutputContains(test.message)
+			client.Command("cloud-domains:status").AssertFailed().
+				AssertOutputContains("Missing").
+				AssertOutputContains("Not checked").
+				AssertErrorOutputContains(test.message)
 
-		if _, err := clouddomains.Add(client.Context(), team, "portal.example.com"); !errors.Is(err, clouddomains.ErrNotConfigured) {
-			t.Fatalf("%s: got %v", setting, err)
+			_, err := clouddomains.Add(client.Context(), team, "portal.example.com")
+			for _, err := range []error{err, clouddomains.Poll(client.Context()), client.Attempt(clouddomains.WakeDomains{}).Err} {
+				if !errors.Is(err, clouddomains.ErrNotConfigured) || err.Error() != test.message {
+					t.Fatalf("got %v, want %s", err, test.message)
+				}
+			}
+			client.AssertDatabaseEmpty("cloud_domains").AssertDatabaseEmpty("jobs")
+			fake.AssertNothingSent()
+		})
+	}
+}
+
+func TestTheEnvironmentIDHasAFallback(t *testing.T) {
+	for _, test := range []struct{ id, uuid, code, want string }{
+		{"env-1", "env-2", "", "env-1"},
+		{"", "env-2", "", "env-2"},
+		{" \t ", "env-2", "", "env-2"},
+		{"", " ", "", ""},
+		{"env-1", "env-2", "env-3", "env-3"},
+		{"", "env-2", "env-3", "env-3"},
+	} {
+		client := laraveltest.New(t, options(func(config *clouddomains.Config) {
+			if test.code != "" {
+				config.Environment = test.code
+			}
+		}), environment, laraveltest.Env(map[string]string{
+			"LARAVEL_CLOUD_ENVIRONMENT_ID": test.id, "LARAVEL_CLOUD_ENV_UUID": test.uuid,
+		}))
+		if got := clouddomains.Environment(client.Context()); got != test.want {
+			t.Errorf("%+v: got %q", test, got)
 		}
-		client.AssertDatabaseEmpty("cloud_domains").AssertDatabaseEmpty("jobs")
 	}
 }
 
@@ -304,6 +398,10 @@ func TestAListThatExceedsThePageLimitNeedsOperatorAttention(t *testing.T) {
 	equal(t, "state", domain.State, clouddomains.StateActive)
 	equal(t, "operator error", deref(domain.OperatorError), clouddomains.OperatorErrorPaginationLimitExceeded)
 	client.Command("cloud-domains:status").AssertFailed().AssertOutputContains("100 pages")
+
+	// The command's own request is enough to find the problem.
+	must(t, model.Update(ctx, domain, db.Values{"operator_error": nil}))
+	client.Command("cloud-domains:status").AssertExitCode(1).AssertOutputContains("100 pages")
 }
 
 func TestAPartialListCannotConfirmRemoval(t *testing.T) {
@@ -329,6 +427,7 @@ func TestAPartialListCannotConfirmRemoval(t *testing.T) {
 
 func TestTheStatusCommandShowsProblemsToTheOperator(t *testing.T) {
 	client := newApp(t)
+	httpclienttest.New(client).Respond("*", httpclienttest.JSON(map[string]any{"data": []any{}}))
 	domain := add(t, client, newTeam(t, client), "portal.example.com")
 
 	client.Command("cloud-domains:status").AssertSuccessful().AssertOutputContains("env-1")
@@ -340,11 +439,184 @@ func TestTheStatusCommandShowsProblemsToTheOperator(t *testing.T) {
 		AssertOutputContains("Laravel Cloud refused the request").
 		AssertOutputMissing(secret).
 		AssertErrorOutputContains("1 domain can't continue")
+
+	must(t, model.Update(client.Context(), domain, db.Values{"operator_error": clouddomains.OperatorErrorEnvironmentMismatch}))
+
+	client.Command("cloud-domains:status").AssertFailed().
+		AssertOutputContains("This domain belongs to another environment than the one your application uses.")
+}
+
+func TestTheStatusCommandTestsTheConnection(t *testing.T) {
+	list := httpclienttest.JSON(map[string]any{"data": []any{}})
+	refused := "Laravel Cloud refused the request. Check the token's expiry and permissions, and your organization's billing."
+	noAnswer := "No answer. Try again later."
+
+	for i, test := range []struct {
+		answer httpclienttest.Answer
+		text   string
+		exit   int
+	}{
+		{list, "Connected", 0},
+		{list.WithStatus(401), refused, 1},
+		{list.WithStatus(403), refused, 1},
+		{list.WithStatus(404), "The token can't reach the environment.", 1},
+		{list.WithStatus(422), "Laravel Cloud rejected the request. Update this package, or report the problem.", 1},
+		{list.WithStatus(429), noAnswer, 0},
+		{list.WithStatus(500), noAnswer, 0},
+		{httpclienttest.FailedConnection(), noAnswer, 0},
+	} {
+		t.Run(strconv.Itoa(i)+" "+test.text, func(t *testing.T) {
+			client := newApp(t).FreezeSecond()
+			domain := add(t, client, newTeam(t, client), "portal.example.com")
+			events := eventtest.New(client)
+			fake := httpclienttest.New(client).Respond("https://cloud.laravel.com/api/environments/env-1/domains*", test.answer)
+
+			result := client.Command("cloud-domains:status").AssertExitCode(test.exit).AssertOutputContains(test.text)
+			row := regexp.MustCompile(`(?m)Laravel Cloud\s+\S*\s*` + regexp.QuoteMeta(test.text))
+			if !row.MatchString(result.Stdout) {
+				t.Errorf("no row shows %q:\n%s", test.text, result.Stdout)
+			}
+
+			fake.AssertSentCount(1)
+			events.AssertNotDispatched[clouddomains.DomainNeedsOperator]()
+			after := client.Find[clouddomains.Domain](domain.ID)
+			equal(t, "operator error", after.OperatorError, nil)
+			equal(t, "changed", after.UpdatedAt.Equal(domain.UpdatedAt), true)
+			client.AssertDatabaseCount("jobs", 2)
+		})
+	}
+}
+
+func TestPruningRemovesOnlyOldSetupsThatNeverConnected(t *testing.T) {
+	client := newApp(t).FreezeSecond()
+	ctx, now := client.Context(), client.Now()
+	week := now.UTC().AddDate(0, 0, -7)
+
+	setup := func(name string, changes db.Values) *clouddomains.Domain {
+		domain := add(t, client, newTeam(t, client), name+".example.com")
+		values := db.Values{"state": clouddomains.StateNeedsAttention, "next_check_at": nil, "updated_at": week}
+		maps.Copy(values, changes)
+		_, err := model.Query[clouddomains.Domain]().WhereEq("id", domain.ID).Update(ctx, values)
+		must(t, err)
+
+		return domain
+	}
+	old := setup("old", nil)
+	recent := setup("recent", db.Values{"updated_at": week.Add(time.Second)})
+	connected := setup("connected", db.Values{"activated_at": now.AddDate(-1, 0, 0)})
+	pending := setup("pending", db.Values{"state": clouddomains.StatePendingDNS})
+
+	states := func(want ...clouddomains.State) {
+		t.Helper()
+		for i, domain := range []*clouddomains.Domain{old, recent, connected, pending} {
+			client.Refresh(domain)
+			equal(t, domain.Hostname, domain.State, want[i])
+		}
+	}
+
+	client.Command("cloud-domains:prune").AssertSuccessful().AssertErrorOutputContains("Removed 1 domain.")
+	states(clouddomains.StateRemoving, clouddomains.StateNeedsAttention, clouddomains.StateNeedsAttention, clouddomains.StatePendingDNS)
+
+	client.Command("cloud-domains:prune --days=6").AssertSuccessful().AssertErrorOutputContains("Removed 1 domain.")
+	client.Command("cloud-domains:prune --days=1").AssertSuccessful().AssertErrorOutputContains("Removed 0 domains.")
+	states(clouddomains.StateRemoving, clouddomains.StateRemoving, clouddomains.StateNeedsAttention, clouddomains.StatePendingDNS)
+
+	// Nothing was created on Laravel Cloud, so the normal removal only has to free the hostname.
+	must(t, model.Delete(ctx, pending))
+	work(t, client)
+	client.AssertModelMissing(old)
+}
+
+func TestPruningKeepsASetupThatWasRetriedAfterItWasSelected(t *testing.T) {
+	var retry func()
+	client := newApp(t, laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.QueryListener = func(_ context.Context, q db.ExecutedQuery) {
+			if retry != nil && strings.Contains(q.SQL, "activated_at") {
+				run := retry
+				retry = nil
+				run()
+			}
+		}
+	}))
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	clouddomainstest.New(t, client).Fail(domain)
+	client.Travel(8 * 24 * time.Hour)
+	retry = func() { must(t, clouddomains.Verify(client.Context(), domain)) }
+
+	client.Command("cloud-domains:prune").AssertSuccessful().AssertErrorOutputContains("Removed 0 domains.")
+
+	equal(t, "retried", retry == nil, true)
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateProvisioning)
+}
+
+func TestPruningNeedsAWholeNumberOfDays(t *testing.T) {
+	client := newApp(t)
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	clouddomainstest.New(t, client).Fail(domain)
+	client.Travel(365 * 24 * time.Hour)
+
+	for _, days := range []string{"0", "-1"} {
+		client.Command("cloud-domains:prune --days=" + days).AssertFailed().
+			AssertErrorOutputContains("--days must be a whole number of at least 1.")
+	}
+	for _, days := range []string{"1.5", "week", ""} {
+		client.Command("cloud-domains:prune --days=" + days).AssertExitCode(2)
+	}
+
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateNeedsAttention)
+}
+
+func TestTheOperatorHearsLastAndOnlyAboutANewProblem(t *testing.T) {
+	client := newApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	stale := *domain
+	events := eventtest.New(client, eventtest.Only(
+		clouddomains.DomainDeactivated{}, clouddomains.DomainNeedsAttention{}, clouddomains.DomainNeedsOperator{},
+	))
+	unauthorized := db.Values{"operator_error": clouddomains.OperatorErrorUnauthorized}
+
+	must(t, clouddomains.Update(ctx, domain, unauthorized))
+	equal(t, "problem", *events.Dispatched[clouddomains.DomainNeedsOperator]()[0].Domain.OperatorError, clouddomains.OperatorErrorUnauthorized)
+
+	// Another worker read the domain before the problem was recorded.
+	must(t, clouddomains.Update(ctx, &stale, unauthorized))
+	events.AssertDispatchedTimes[clouddomains.DomainNeedsOperator](1)
+
+	// A known loss of readiness doesn't hide a new problem.
+	must(t, model.Update(ctx, domain, db.Values{"reason": clouddomains.ReasonNotReady}))
+	must(t, clouddomains.Update(ctx, domain, db.Values{"operator_error": clouddomains.OperatorErrorRequestRejected}))
+	events.AssertDispatchedTimes[clouddomains.DomainNeedsAttention](2)
+	events.AssertDispatchedTimes[clouddomains.DomainNeedsOperator](2)
+
+	// Clearing it is no news, but its return is.
+	must(t, clouddomains.Update(ctx, domain, db.Values{"operator_error": nil}))
+	events.AssertDispatchedTimes[clouddomains.DomainNeedsOperator](2)
+	must(t, clouddomains.Update(ctx, domain, db.Values{"operator_error": clouddomains.OperatorErrorRequestRejected}))
+	events.AssertDispatchedTimes[clouddomains.DomainNeedsOperator](3)
+}
+
+func TestTheOperatorEventComesLast(t *testing.T) {
+	s := &scenario{T: t}
+	client := newApp(t, laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Listeners = []laravel.Listener{
+			listen[clouddomains.DomainNeedsOperator](s, "operator"),
+			listen[clouddomains.DomainNeedsAttention](s, "attention"),
+			listen[clouddomains.DomainDeactivated](s, "deactivated"),
+		}
+	}))
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+
+	must(t, clouddomains.Update(client.Context(), domain, db.Values{"operator_error": clouddomains.OperatorErrorUnauthorized}))
+
+	equal(t, "events", strings.Join(s.events, " "), "deactivated attention operator")
 }
 
 func TestJobsUseTheConfiguredQueue(t *testing.T) {
 	client := newApp(t, laraveltest.Env(map[string]string{"CLOUD_DOMAINS_QUEUE": "domains"}))
 	add(t, client, newTeam(t, client), "portal.example.com")
 
-	client.AssertDatabaseHas("jobs", db.Values{"queue": "domains"})
+	client.AssertDatabaseCount("jobs", 2).AssertDatabaseMissing("jobs", db.Values{"queue": "default"})
 }

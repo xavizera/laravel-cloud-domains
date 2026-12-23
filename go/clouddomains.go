@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 
 	laravel "go.laravel.com"
@@ -38,8 +39,16 @@ var (
 	ErrHostnameUnavailable = errors.New("This domain name is not available.")
 )
 
-// ErrNotConfigured means that a setting is missing.
+// ErrNotConfigured means that a setting is missing. Check for it with
+// errors.Is, because the errors that the package returns name the setting.
 var ErrNotConfigured = errors.New("set LARAVEL_CLOUD_API_TOKEN and LARAVEL_CLOUD_ENVIRONMENT_ID")
+
+// missingSettings names the settings that are missing.
+type missingSettings string
+
+func (m missingSettings) Error() string { return "set " + string(m) }
+
+func (missingSettings) Is(target error) bool { return target == ErrNotConfigured }
 
 // Config is the package's settings.
 type Config struct {
@@ -48,7 +57,8 @@ type Config struct {
 	// .edit, and .delete. LARAVEL_CLOUD_API_TOKEN sets it.
 	Token string
 	// Environment is the ID of the environment that serves your customers'
-	// domains. LARAVEL_CLOUD_ENVIRONMENT_ID sets it.
+	// domains. LARAVEL_CLOUD_ENVIRONMENT_ID sets it. Without that, the package
+	// looks for the ID of the environment it runs in, in LARAVEL_CLOUD_ENV_UUID.
 	Environment string
 	// Reserved lists hostnames that customers may not add. Use *.example.com to
 	// reserve every subdomain. The host of APP_URL and every *.laravel.cloud
@@ -64,8 +74,10 @@ type Config struct {
 type CloudDomains struct {
 	configure []func(config *Config)
 	config    Config
-	reserved  []string
-	cloud     cloud.API
+	// ownHosts are the application's own hosts, which nobody can ever claim.
+	// reserved adds the ones that the settings reserve.
+	ownHosts, reserved []string
+	cloud              cloud.API
 }
 
 // New returns the package. Each configure function changes the settings that
@@ -79,7 +91,7 @@ func (c *CloudDomains) Register(app *laravel.Registrar) error {
 	env := app.Env()
 	c.config = Config{
 		Token:           env.String("LARAVEL_CLOUD_API_TOKEN"),
-		Environment:     env.String("LARAVEL_CLOUD_ENVIRONMENT_ID"),
+		Environment:     env.String("LARAVEL_CLOUD_ENVIRONMENT_ID", env.String("LARAVEL_CLOUD_ENV_UUID")),
 		QueueConnection: env.String("CLOUD_DOMAINS_QUEUE_CONNECTION"),
 		Queue:           env.String("CLOUD_DOMAINS_QUEUE"),
 	}
@@ -93,18 +105,19 @@ func (c *CloudDomains) Register(app *laravel.Registrar) error {
 		c.config.Environment = ""
 	}
 
-	c.reserved = append([]string{"*.laravel.cloud"}, c.config.Reserved...)
+	c.ownHosts = []string{"*.laravel.cloud"}
 	if app, err := url.Parse(app.Config().App.URL); err == nil && app.Hostname() != "" {
-		c.reserved = append(c.reserved, app.Hostname())
+		c.ownHosts = append(c.ownHosts, app.Hostname())
 	}
+	c.reserved = slices.Concat(c.ownHosts, c.config.Reserved)
 	c.cloud = cloud.NewClient(c.config.Token)
 
 	app.Services(c)
 	app.Migrations(migrations.All...)
-	app.Jobs(processDomain{}, refreshDomain{}, pollDomains{})
-	app.Commands(&syncCommand{domains: c}, &statusCommand{domains: c})
+	app.Jobs(processDomain{}, refreshDomain{}, pollDomains{}, wakeDomains{})
+	app.Commands(&syncCommand{domains: c}, &statusCommand{domains: c}, &pruneCommand{domains: c})
 	app.Schedule(func(_ context.Context, s *schedule.Schedule) {
-		s.Call("cloud-domains:sync", c.sync).EveryMinute()
+		s.Call("cloud-domains:sync", c.sync).Hourly()
 	})
 
 	return nil
@@ -168,10 +181,13 @@ func identify[T any](owner *T) (ownerType, ownerID string) {
 }
 
 // Resolve returns the active domain for a request's host with its Owner loaded,
-// or nil if there is none. It reads only the database.
+// or nil if there is none. It reads only the database, and not even that for
+// the host of APP_URL and *.laravel.cloud.
 func Resolve(ctx context.Context, hostname string) (*Domain, error) {
-	hostname, ok := normalizeHostname(hostname)
-	if !ok {
+	// Hostnames in Config.Reserved still need the query, because one may have
+	// connected before it was reserved.
+	hostname, err := parseHostname(hostname, From(ctx).ownHosts)
+	if err != nil {
 		return nil, nil
 	}
 
@@ -206,11 +222,18 @@ func Remove(ctx context.Context, domain *Domain) error {
 }
 
 func (c *CloudDomains) configured() error {
-	if c.config.Token == "" || c.config.Environment == "" {
-		return ErrNotConfigured
+	var missing []string
+	if c.config.Token == "" {
+		missing = append(missing, "LARAVEL_CLOUD_API_TOKEN")
+	}
+	if c.config.Environment == "" {
+		missing = append(missing, "LARAVEL_CLOUD_ENVIRONMENT_ID")
+	}
+	if len(missing) == 0 {
+		return nil
 	}
 
-	return nil
+	return missingSettings(strings.Join(missing, " and "))
 }
 
 func (c *CloudDomains) add(ctx context.Context, ownerType, ownerID, hostname string) (*Domain, error) {
@@ -222,19 +245,24 @@ func (c *CloudDomains) add(ctx context.Context, ownerType, ownerID, hostname str
 		return nil, err
 	}
 
+	now := date.Now(ctx)
 	domain, created, err := model.FirstOrCreate[Domain](ctx, db.Values{"hostname": hostname}, db.Values{
 		"owner_type":     ownerType,
 		"owner_id":       ownerID,
 		"state":          StateProvisioning,
 		"environment_id": c.config.Environment,
 		"attempt":        1,
-		"next_check_at":  date.Now(ctx),
+		"next_check_at":  now,
 	})
 	if err != nil {
 		return nil, err
 	}
 	if created {
-		return &domain, c.dispatch(ctx, processDomain{DomainID: domain.ID.String()})
+		if err := c.dispatch(ctx, processDomain{DomainID: domain.ID.String()}); err != nil {
+			return &domain, err
+		}
+
+		return &domain, c.wakeFor(ctx, now)
 	}
 	if domain.OwnerType != ownerType || domain.OwnerID != ownerID || domain.State == StateRemoving {
 		return nil, ErrHostnameUnavailable

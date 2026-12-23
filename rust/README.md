@@ -14,7 +14,7 @@ domain.dns_records(); // What your customer has to publish, once a job has creat
 ## Requirements
 
 - Rust 1.99 and Laravel Rust 0.5
-- An application on Laravel Cloud, with the scheduler running, and a queue worker or a [managed queue](https://laravel.com/cloud/docs/queues)
+- An application on Laravel Cloud, with [the scheduler running, and a queue worker or a managed queue](#run-the-scheduler-and-a-queue)
 - MySQL, MariaDB, PostgreSQL or SQLite
 
 ## Installation
@@ -54,38 +54,56 @@ impl HasCustomDomains for Team {}
 
 Then run `migrate`, which creates the `cloud_domains` table.
 
-[Create an API token](https://github.com/xavizera/laravel-cloud-domains#connect-laravel-cloud) and set it along with the ID of the environment that serves your customers:
+### Connect Laravel Cloud
+
+[Create an API token](https://github.com/xavizera/laravel-cloud-domains#connect-laravel-cloud) and add it to your environment:
 
 ```ini
 LARAVEL_CLOUD_API_TOKEN=""
-LARAVEL_CLOUD_ENVIRONMENT_ID=
 ```
 
-The `cloud-domains:status` command shows the problems that you need to fix, such as an expired token, and exits with an error so that you can monitor it.
+On Laravel Cloud, the package finds the ID of the environment by itself. Set `LARAVEL_CLOUD_ENVIRONMENT_ID` only to use another environment, or if `cloud-domains:status` says that the ID is missing.
+
+Check the connection by running your application's `cloud-domains:status` command. It lists the environment's domains once, which tests the token and the environment ID. It can't test the permission to create, edit or delete domains. It also shows how many domains are in each state, and the problems that you need to fix. It exits with an error if there are any, so that you can monitor it.
+
+### Run the scheduler and a queue
+
+The package checks domains from queued jobs. It also schedules `cloud-domains:sync` every hour, for checks that are more than 15 minutes away and for jobs that were lost. You don't have to schedule it yourself, but the scheduler has to run.
+
+Managed queues need the `sqs` feature of `laravel-rust`. New applications have it in their `Cargo.toml`. If yours doesn't, add it:
+
+```bash
+cargo add laravel-rust --features sqs
+```
+
+If your environment scales to zero, use a managed queue. The hourly sync wakes a sleeping environment, which then stays awake for its sleep timeout. Queued jobs don't wake it, but a managed queue runs on its own compute. With your own worker in a sleeping environment, checks wait until it wakes, at the latest for the hourly sync.
+
+FIFO queues can't delay a job. If yours is one, set `CLOUD_DOMAINS_QUEUE` to the name of a standard queue.
+
+The web server, the scheduler and your queue workers are separate processes, so use a cache store that they share, such as `database` or `redis`. With the default `memory` store, they repeat each other's checks, and may ignore a call to `verify` for up to five minutes after an earlier one.
 
 ## Usage
 
 ### Add a domain
 
 ```rust
-use laravel_cloud_domains::{Domain, HasCustomDomains, HostnameError};
+use laravel_cloud_domains::{AddDomainError, HasCustomDomains, HostnameError};
 # use laravel::model::model;
 # #[model] pub struct Team { pub id: i64 }
 # impl HasCustomDomains for Team {}
 
-async fn connect(team: &Team, hostname: &str) -> laravel::Result<Result<Domain, HostnameError>> {
+async fn connect(team: &Team, hostname: &str) -> laravel::Result<String> {
     match team.add_custom_domain(hostname).await {
-        Ok(domain) => Ok(Ok(domain)),
-        Err(error) => match error.downcast_ref::<HostnameError>() {
-            // Its message is fit to show to the customer.
-            Some(problem) => Ok(Err(*problem)),
-            None => Err(error),
-        },
+        Ok(domain) => Ok(format!("{} was added.", domain.hostname)),
+        Err(AddDomainError::Hostname(HostnameError::Unavailable)) => Ok("Someone else uses this domain.".to_owned()),
+        // The other messages are fit to show to the customer too.
+        Err(AddDomainError::Hostname(error)) => Ok(error.to_string()),
+        Err(error) => Err(error.into()),
     }
 }
 ```
 
-A `HostnameError` is `Invalid`, `Reserved` or `Unavailable`. If a handler returns it with `?`, the response is a `422`.
+A `HostnameError` is `Invalid`, `Reserved` or `Unavailable`. The other errors are `AddDomainError::NotConfigured`, if a setting is missing, and `AddDomainError::Other`. If a handler returns a `HostnameError` with `?`, the response is a `422` with its message.
 
 The package doesn't know who may manage a team's domains, so authorize the user first.
 
@@ -93,6 +111,25 @@ The package doesn't know who may manage a team's domains, so authorize the user 
 > Laravel Cloud checks that a domain points to your application, but it can't tell which of your tenants owns it. If you don't trust every tenant, verify who owns a domain yourself before you call `add_custom_domain`.
 
 The first team to add a domain holds it until they remove it. [Read what can go wrong](https://github.com/xavizera/laravel-cloud-domains#know-who-owns-a-domain) if you don't check.
+
+Failed setups keep the hostname until someone removes them. This command removes the domains that need attention, never connected, and haven't changed for 7 days. Use `--days` to choose another number:
+
+```bash
+laravel cloud-domains:prune --days=30
+```
+
+The package never runs it by itself. To run it every day, schedule it in `src/app.rs`:
+
+```rust,no_run
+use laravel::Application;
+
+# let _ =
+Application::configure()
+    .with_schedule(|schedule, _| {
+        schedule.command("cloud-domains:prune").daily();
+    })
+# ;
+```
 
 ### Show the DNS records
 
@@ -139,6 +176,25 @@ pub async fn announce_domain(event: Event<DomainActivated>) -> laravel::Result<(
 }
 ```
 
+### Know when you have to act
+
+`DomainNeedsOperator` is dispatched when a domain can't continue until you fix something, such as an expired token. Use it to alert yourself, and never show it to customers:
+
+```rust
+use laravel::event::{Event, listener};
+use laravel_cloud_domains::events::DomainNeedsOperator;
+
+#[listener]
+pub async fn alert_operator(event: Event<DomainNeedsOperator>) -> laravel::Result<()> {
+    let domain = &event.domain;
+    tracing::error!(hostname = domain.hostname, problem = ?domain.operator_error, "A custom domain needs you");
+
+    Ok(())
+}
+```
+
+There is one event for each affected domain, so an expired token can cause many. The same problem isn't reported again until it's solved or another one replaces it. `cloud-domains:status` explains each problem.
+
 ### List a team's domains
 
 ```rust
@@ -168,6 +224,29 @@ pub async fn show(request: Request) -> laravel::Result<String> {
     let (domain, team) = resolve::<Team>(&request.host()).await?.or_abort(404)?;
 
     Ok(format!("{} on {}", team.name, domain.hostname))
+}
+```
+
+Or use the middleware, which never blocks a request by itself. `CustomDomain` holds `None` if the request's host isn't a customer's domain:
+
+```rust
+use laravel::prelude::*;
+use laravel::routing::Router;
+use laravel_cloud_domains::{CustomDomain, ResolveCustomDomain};
+# use laravel::model::model;
+# use laravel_cloud_domains::HasCustomDomains;
+# #[model] pub struct Team { pub id: i64, pub name: String }
+# impl HasCustomDomains for Team {}
+
+pub fn routes(route: &mut Router) {
+    route.get("/", home).middleware(ResolveCustomDomain::<Team>::new());
+}
+
+pub async fn home(CustomDomain(found): CustomDomain<Team>) -> String {
+    match found {
+        Some((domain, team)) => format!("{} on {}", team.name, domain.hostname),
+        None => "Welcome".to_owned(),
+    }
 }
 ```
 
@@ -201,8 +280,6 @@ Application::configure()
 ```
 
 `reserved` lists hostnames your customers may not add. The host of `APP_URL` and every `*.laravel.cloud` host are always reserved. `CLOUD_DOMAINS_QUEUE_CONNECTION` and `CLOUD_DOMAINS_QUEUE` choose where the package's jobs go.
-
-If several processes share the work, use a shared cache store such as `database` or `redis`, so that they don't repeat each other's checks.
 
 ## Testing
 

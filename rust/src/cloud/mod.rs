@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::DnsRecord;
+use crate::{DnsRecord, OperatorError};
 
 pub(crate) use client::Client;
 #[cfg(test)]
@@ -105,6 +105,17 @@ impl Outcome {
     /// Returns the domain of a request that answers with one.
     pub(crate) fn domain(&self) -> Option<&CloudDomain> {
         self.domains.first().filter(|_| self.action == Action::Ok)
+    }
+
+    /// Returns the problem that only the operator can fix, if that's why the request failed.
+    pub(crate) const fn operator_error(&self) -> Option<OperatorError> {
+        match (self.action, self.status) {
+            (Action::PaginationLimit, _) => Some(OperatorError::PaginationLimitExceeded),
+            (Action::Operator, Some(401 | 403)) => Some(OperatorError::Unauthorized),
+            (Action::Operator, Some(404)) => Some(OperatorError::EnvironmentUnavailable),
+            (Action::Operator, _) => Some(OperatorError::RequestRejected),
+            _ => None,
+        }
     }
 
     pub(crate) fn find_by_id(&self, id: &str) -> Option<&CloudDomain> {

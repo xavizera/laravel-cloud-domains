@@ -3,6 +3,7 @@
 namespace Xavizera\CloudDomains\Tests;
 
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -73,6 +74,21 @@ abstract class TestCase extends Orchestra
         Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0]);
 
         $this->assertSame([], DB::table('failed_jobs')->pluck('exception')->all());
+    }
+
+    /**
+     * When the queued wakes will run.
+     *
+     * @return list<string>
+     */
+    protected function wakes(): array
+    {
+        return DB::table('jobs')
+            ->where('payload', 'like', '%WakeDomains%')
+            ->orderBy('available_at')
+            ->pluck('available_at')
+            ->map(fn ($time) => Carbon::createFromTimestamp($time)->toTimeString())
+            ->all();
     }
 
     /**

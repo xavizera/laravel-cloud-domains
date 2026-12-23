@@ -34,7 +34,32 @@ Problems only the operator can fix, such as an invalid token, are kept separatel
 | `pagination_limit_exceeded` | The environment's domain list exceeded the package's 100-page limit |
 | `create_unconfirmed` | Cloud has the hostname, but we cannot tell whether we created it |
 
-An empty or whitespace-only token or environment ID counts as missing. `cloud-domains:status` reports missing settings and recorded operator errors. It exits with an error if either setting is missing, even when there are no claims, or if any claim has an operator error. It doesn't call Cloud.
+Dispatch `DomainNeedsOperator` when a write changes `operator_error` to a value that isn't null and differs from the one stored. Decide this under the row lock. Recording the same error again dispatches nothing. An error that was cleared and comes back is a new one. The event is for the operator, and it changes neither the state nor whether the claim resolves. If the same write announces other events, this one comes last.
+
+## Settings
+
+The environment ID comes from `LARAVEL_CLOUD_ENVIRONMENT_ID`, or from `LARAVEL_CLOUD_ENV_UUID` if the first is missing. An ID set in code or in `LARAVEL_CLOUD_ENVIRONMENT_ID` always wins. An empty or whitespace-only token or environment ID counts as missing.
+
+An error about missing settings names only the ones that are missing: `LARAVEL_CLOUD_API_TOKEN`, `LARAVEL_CLOUD_ENVIRONMENT_ID`, or both.
+
+## Status command
+
+`cloud-domains:status` shows the settings, the result of a request to Cloud, the number of claims in each state and the recorded operator errors.
+
+If both settings are present, it lists the environment's domains once. This tests the token and the environment ID, but not the permission to create, edit or delete domains. It changes no claim and dispatches no event.
+
+| Answer | Shown as | Exit |
+| --- | --- | --- |
+| The list | `Connected` | |
+| An operator problem | The explanation of its operator error | Error |
+| No clear answer, such as a timeout, 429 or 5xx | `No answer. Try again later.` | |
+| Not sent, because a setting is missing | `Not checked` | Error |
+
+It also exits with an error if any claim has an operator error.
+
+## Prune command
+
+`cloud-domains:prune` removes the claims that are in `needs_attention`, were never active (`activated_at` is null) and last changed at least `--days` days ago (`updated_at` is at or before that moment), 7 by default. `--days` is a whole number of at least 1. Recheck all three conditions under the row lock before each removal, because the customer may have retried setup. Each removal then follows the normal steps under Removing. The command prints how many claims it removed, and is never scheduled by the package.
 
 ## Claiming
 
@@ -97,6 +122,10 @@ A create that timed out, or got a 5xx, may have succeeded. `create_sent_at` reco
 
 Return a domain only when a claim is `active`, its `hostname` equals the normalized request host, and its owner exists. Read only the local database.
 
+The host of `APP_URL` and every `*.laravel.cloud` host can't be claimed, so return nothing for them without a query. Hostnames that the application reserves itself still need the query, because a customer may have connected one before it was reserved.
+
+The middleware makes the result available to the rest of the request, including when there is none. It never blocks a request by itself.
+
 ## Rules for jobs
 
 - Before every write, lock the row and check that the claim still exists, in the state and attempt the job started from. If not, stop: another worker or a removal got there first.
@@ -106,17 +135,31 @@ Return a domain only when a claim is `active`, its `hostname` equals the normali
 - If the configured environment ID differs from the claim's, send nothing and set `operator_error` to `environment_mismatch`.
 - Dispatch events after the write commits, once per change.
 
+## Background work
+
+Checks run from delayed jobs, so that an idle application needs no frequent scheduled task.
+
+- When a write sets `next_check_at`, queue a **wake** once the write commits, unless the wake would run more than 15 minutes (900 seconds) from now. That is the longest delay that some queues accept. This includes adding a claim, asking for a check and removing.
+- A wake runs one second after the first whole minute that is at or after `next_check_at` and later than now. The extra second keeps a queue that rounds delays from running it early.
+- Wakes for the same minute are one job. Its unique ID is that minute, and its lock outlasts the longest delay.
+- A wake queues the checks that are due, exactly as the sync does. If any were due, it also queues the wake of the next minute, which recovers a job that was lost or skipped. If none were due, it stops, so nothing runs while no claim needs a check soon.
+- A queue connection that ignores delays runs a wake at once. It finds nothing due and stops.
+
+`cloud-domains:sync` runs hourly. It picks up every check that got no wake, and recovers lost wakes.
+
 ## Timing
 
 | Work | Interval |
 | --- | --- |
-| `pending_dns`, `pending_tls`, in the first 15 minutes after the attempt's create was sent | The next sync, so about 1 minute |
+| `pending_dns`, `pending_tls`, in the first 15 minutes after the attempt's create was sent | The start of the next minute |
 | `pending_dns`, `pending_tls`, after that | 5 minutes |
 | `provisioning`, `removing`, or after a failed request | 5 minutes |
 | `active` | 24 hours |
 | `needs_attention` | Only when asked |
 | After an operator error | 60 minutes |
 | `retry_limited` create | 1 minute, for 5 minutes in total |
+
+A check that got a wake runs at the start of the first minute after its interval ends. A check that got none runs at the next hourly sync.
 
 ## Tested by each package, not by scenarios
 
@@ -126,3 +169,9 @@ Return a domain only when a claim is `active`, its `hostname` equals the normali
 - A list that ends on page 100 succeeds. A list with another page after that reports an operator error.
 - If a delete returns 404 and the confirmation list exceeds 100 pages, keep the claim in `removing` with `pagination_limit_exceeded`. The hostname remains taken.
 - A stale job for a claim whose hostname now belongs to a new claim.
+- The environment ID's fallback, and which missing settings an error names.
+- Each answer in the status command's table.
+- Pruning: each condition on its own, and a claim that was retried after it was selected.
+- Resolving the application's own hosts sends no query.
+- The middleware, with and without a domain.
+- Wakes for the same minute are queued once, and a wake with nothing due queues nothing.

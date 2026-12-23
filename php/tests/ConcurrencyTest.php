@@ -13,9 +13,11 @@ use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
+use Xavizera\CloudDomains\Enums\OperatorError;
 use Xavizera\CloudDomains\Events\DomainActivated;
 use Xavizera\CloudDomains\Events\DomainDeactivated;
 use Xavizera\CloudDomains\Events\DomainNeedsAttention;
+use Xavizera\CloudDomains\Events\DomainNeedsOperator;
 use Xavizera\CloudDomains\Exceptions\HostnameUnavailable;
 
 final class ConcurrencyTest extends TestCase
@@ -87,6 +89,32 @@ final class ConcurrencyTest extends TestCase
         $this->lifecycle()->poll();
 
         Event::assertNotDispatched(DomainNeedsAttention::class);
+    }
+
+    #[Test]
+    public function an_old_poll_compares_an_operator_error_with_the_one_stored(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $domain->update(['state' => DomainState::Active, 'cloud_id' => 'domain-1']);
+        $meanwhile = OperatorError::Unauthorized;
+
+        Event::fake([DomainNeedsOperator::class]);
+        Http::fake(function () use ($domain, &$meanwhile) {
+            Domain::query()->findOrFail($domain->id)->update(['operator_error' => $meanwhile]);
+
+            return Http::response(status: 401);
+        });
+
+        $this->lifecycle()->poll();
+
+        Event::assertNotDispatched(DomainNeedsOperator::class);
+
+        // The poll reads "unauthorized", but the error is cleared before it writes that again.
+        $domain->refresh()->update(['next_check_at' => now()]);
+        $meanwhile = null;
+        $this->lifecycle()->poll();
+
+        Event::assertDispatchedTimes(DomainNeedsOperator::class, 1);
     }
 
     #[Test]
@@ -164,7 +192,8 @@ final class ConcurrencyTest extends TestCase
         });
 
         $this->assertSame(1, Domain::query()->count());
-        $this->assertSame(1, DB::table('jobs')->count());
+        $this->assertSame(1, DB::table('jobs')->where('payload', 'like', '%ProcessDomain%')->count());
+        $this->assertCount(1, $this->wakes());
         $this->assertSame(self::WORKERS - 1, DB::table('teams')->where('name', 'refused')->count());
         $this->assertNull(DB::table('teams')->where('id', Domain::query()->value('owner_id'))->value('name'));
     }

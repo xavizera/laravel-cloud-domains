@@ -29,6 +29,17 @@ pub struct DomainNeedsAttention {
     pub domain: Domain,
 }
 
+/// A domain can't continue until you fix a problem, such as an expired token. The domain's
+/// `operator_error` tells which. Use it to alert yourself, and don't show it to customers.
+///
+/// There is one event for each affected domain. The same problem isn't reported again until it's
+/// solved or another one replaces it.
+#[derive(Event, Queueable)]
+pub struct DomainNeedsOperator {
+    /// The domain.
+    pub domain: Domain,
+}
+
 /// A domain was removed and its hostname is free again. Its row no longer exists.
 #[derive(Event, Queueable)]
 pub struct DomainRemoved {

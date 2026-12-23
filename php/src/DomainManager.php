@@ -9,6 +9,7 @@ use Xavizera\CloudDomains\Exceptions\HostnameUnavailable;
 use Xavizera\CloudDomains\Exceptions\InvalidHostname;
 use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 use Xavizera\CloudDomains\Jobs\ProcessDomain;
+use Xavizera\CloudDomains\Jobs\WakeDomains;
 
 class DomainManager
 {
@@ -22,28 +23,27 @@ class DomainManager
      */
     public function add(Model $owner, string $hostname): Domain
     {
-        $hostname = Hostname::parse($hostname, $this->reserved());
-        $environment = $this->config->get('cloud-domains.environment');
+        $hostname = Hostname::parse($hostname, array_values(array_filter([
+            ...$this->ownHosts(),
+            ...$this->config->array('cloud-domains.reserved'),
+        ])));
 
-        if (blank($environment)) {
-            throw MissingConfiguration::environment();
-        }
+        MissingConfiguration::check($this->config);
 
-        if (blank($this->config->get('cloud-domains.token'))) {
-            throw MissingConfiguration::token();
-        }
+        $now = now();
 
         $domain = Domain::query()->createOrFirst(['hostname' => $hostname], [
             'owner_type' => $owner->getMorphClass(),
             'owner_id' => $owner->getKey(),
             'state' => DomainState::Provisioning,
-            'environment_id' => $environment,
+            'environment_id' => $this->config->get('cloud-domains.environment'),
             'attempt' => 1,
-            'next_check_at' => now(),
+            'next_check_at' => $now,
         ]);
 
         if ($domain->wasRecentlyCreated) {
             ProcessDomain::dispatch($domain->id)->afterCommit();
+            WakeDomains::arm($now);
 
             return $domain;
         }
@@ -62,9 +62,10 @@ class DomainManager
      */
     public function resolve(string $hostname): ?Domain
     {
-        $hostname = Hostname::normalize($hostname);
-
-        if ($hostname === null) {
+        try {
+            // Reserved hostnames still need the query, because one may have connected before it was reserved.
+            $hostname = Hostname::parse($hostname, $this->ownHosts());
+        } catch (InvalidHostname) {
             return null;
         }
 
@@ -78,16 +79,14 @@ class DomainManager
     }
 
     /**
+     * The application's own hosts, which can never be a customer's domain.
+     *
      * @return list<string>
      */
-    private function reserved(): array
+    private function ownHosts(): array
     {
         $app = parse_url((string) $this->config->get('app.url'), PHP_URL_HOST);
 
-        return array_values(array_filter([
-            '*.laravel.cloud',
-            is_string($app) ? $app : null,
-            ...$this->config->array('cloud-domains.reserved'),
-        ]));
+        return is_string($app) ? ['*.laravel.cloud', $app] : ['*.laravel.cloud'];
     }
 }

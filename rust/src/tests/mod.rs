@@ -6,12 +6,14 @@ mod scenarios;
 
 use std::path::Path;
 
+use laravel::db::{self, col};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::Method;
 use laravel::http::client::{self, FakeHandler, Request};
 use laravel::model::{create, model};
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -75,8 +77,29 @@ fn test_app() -> Application {
 async fn work(app: &Application) {
     app.command("queue:work --stop-when-empty").await.assert_successful();
     app.assert_database_empty("failed_jobs").await;
-    // A failed attempt waits here to be tried again.
-    app.assert_database_empty("jobs").await;
+    // A failed attempt waits here to be tried again. Only wakes that haven't run yet may be left.
+    let new_wake = col("payload").like("%cloud-domains.wake%") & col("attempts").eq(0);
+    let left: Vec<String> = db::table("jobs")
+        .filter(!new_wake)
+        .pluck("payload")
+        .await
+        .expect("the jobs");
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// When the queued wakes will run.
+async fn wakes() -> laravel::Result<Vec<String>> {
+    let times: Vec<Timestamp> = db::table("jobs")
+        .filter(col("payload").like("%cloud-domains.wake%"))
+        .order_by("available_at")
+        .pluck("available_at")
+        .await?;
+
+    Ok(times.iter().map(|time| time.strftime("%H:%M:%S").to_string()).collect())
+}
+
+fn at(time: &str) -> Timestamp {
+    format!("2026-01-01T{time}Z").parse().expect("a time")
 }
 
 async fn new_team() -> laravel::Result<Team> {
@@ -84,7 +107,7 @@ async fn new_team() -> laravel::Result<Team> {
 }
 
 async fn add(team: &Team) -> laravel::Result<Domain> {
-    team.add_custom_domain("portal.example.com").await
+    Ok(team.add_custom_domain("portal.example.com").await?)
 }
 
 async fn resolved_owner(hostname: &str) -> laravel::Result<Option<i64>> {

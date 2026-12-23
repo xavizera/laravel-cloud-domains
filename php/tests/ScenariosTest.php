@@ -150,6 +150,11 @@ final class ScenariosTest extends TestCase
         $this->work();
     }
 
+    private function stepWork(): void
+    {
+        $this->work();
+    }
+
     private function stepVerify(string $claim): void
     {
         $this->claim($claim)->verify();
