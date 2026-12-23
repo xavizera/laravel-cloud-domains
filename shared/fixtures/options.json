@@ -1,0 +1,402 @@
+{
+  "requests": [
+    {
+      "options": {},
+      "body": {
+        "name": "portal.example.com",
+        "www_redirect": null,
+        "wildcard_enabled": false,
+        "allow_downtime": true,
+        "cloudflare_strategy": "none",
+        "verification_method": "real_time"
+      }
+    },
+    {
+      "options": {
+        "zero_downtime": true
+      },
+      "body": {
+        "name": "portal.example.com",
+        "www_redirect": null,
+        "wildcard_enabled": false,
+        "allow_downtime": false,
+        "cloudflare_strategy": "none",
+        "verification_method": "pre_verification"
+      }
+    },
+    {
+      "options": {
+        "cloudflare": "dns"
+      },
+      "body": {
+        "name": "portal.example.com",
+        "www_redirect": null,
+        "wildcard_enabled": false,
+        "allow_downtime": true,
+        "cloudflare_strategy": "dns",
+        "verification_method": "real_time"
+      }
+    },
+    {
+      "options": {
+        "cloudflare": "proxy"
+      },
+      "body": {
+        "name": "portal.example.com",
+        "www_redirect": null,
+        "wildcard_enabled": false,
+        "allow_downtime": true,
+        "cloudflare_strategy": "dns_proxy",
+        "verification_method": "real_time"
+      }
+    },
+    {
+      "options": {
+        "www_redirect": "root_to_www"
+      },
+      "body": {
+        "name": "portal.example.com",
+        "www_redirect": "root_to_www",
+        "wildcard_enabled": false,
+        "allow_downtime": true,
+        "cloudflare_strategy": "none",
+        "verification_method": "real_time"
+      }
+    },
+    {
+      "options": {
+        "www_redirect": "www_to_root"
+      },
+      "body": {
+        "name": "portal.example.com",
+        "www_redirect": "www_to_root",
+        "wildcard_enabled": false,
+        "allow_downtime": true,
+        "cloudflare_strategy": "none",
+        "verification_method": "real_time"
+      }
+    },
+    {
+      "options": {
+        "wildcard": true
+      },
+      "body": {
+        "name": "portal.example.com",
+        "www_redirect": null,
+        "wildcard_enabled": true,
+        "allow_downtime": true,
+        "cloudflare_strategy": "none",
+        "verification_method": "real_time"
+      }
+    },
+    {
+      "options": {
+        "zero_downtime": true,
+        "cloudflare": "proxy",
+        "www_redirect": "www_to_root",
+        "wildcard": true
+      },
+      "body": {
+        "name": "portal.example.com",
+        "www_redirect": "www_to_root",
+        "wildcard_enabled": true,
+        "allow_downtime": false,
+        "cloudflare_strategy": "dns_proxy",
+        "verification_method": "pre_verification"
+      }
+    }
+  ],
+  "refused": {
+    "reserved": [
+      "app.example.com",
+      "*.eu.example.org",
+      "www.example.net"
+    ],
+    "cases": [
+      {
+        "hostname": "www.example.dev",
+        "options": {
+          "www_redirect": "root_to_www"
+        },
+        "error": "invalid_hostname"
+      },
+      {
+        "hostname": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "options": {
+          "www_redirect": "root_to_www"
+        },
+        "error": "invalid_hostname"
+      },
+      {
+        "hostname": "example.net",
+        "options": {
+          "www_redirect": "root_to_www"
+        },
+        "error": "reserved_hostname"
+      },
+      {
+        "hostname": "example.net",
+        "options": {},
+        "error": null
+      },
+      {
+        "hostname": "example.com",
+        "options": {
+          "wildcard": true
+        },
+        "error": "reserved_hostname"
+      },
+      {
+        "hostname": "example.com",
+        "options": {},
+        "error": null
+      },
+      {
+        "hostname": "example.org",
+        "options": {
+          "wildcard": true
+        },
+        "error": "reserved_hostname"
+      },
+      {
+        "hostname": "eu.example.org",
+        "options": {
+          "wildcard": true
+        },
+        "error": "reserved_hostname"
+      },
+      {
+        "hostname": "ample.com",
+        "options": {
+          "wildcard": true
+        },
+        "error": null
+      }
+    ]
+  },
+  "overlaps": [
+    {
+      "existing": {
+        "hostname": "example.com",
+        "options": {
+          "www_redirect": "root_to_www"
+        }
+      },
+      "added": {
+        "hostname": "www.example.com",
+        "options": {}
+      },
+      "same_owner": "hostname_unavailable",
+      "other_owner": "hostname_unavailable"
+    },
+    {
+      "existing": {
+        "hostname": "www.example.com",
+        "options": {}
+      },
+      "added": {
+        "hostname": "example.com",
+        "options": {
+          "www_redirect": "root_to_www"
+        }
+      },
+      "same_owner": "hostname_unavailable",
+      "other_owner": "hostname_unavailable"
+    },
+    {
+      "existing": {
+        "hostname": "example.com",
+        "options": {}
+      },
+      "added": {
+        "hostname": "www.example.com",
+        "options": {}
+      },
+      "same_owner": null,
+      "other_owner": null
+    },
+    {
+      "existing": {
+        "hostname": "example.com",
+        "options": {
+          "wildcard": true
+        }
+      },
+      "added": {
+        "hostname": "shop.example.com",
+        "options": {}
+      },
+      "same_owner": null,
+      "other_owner": "hostname_unavailable"
+    },
+    {
+      "existing": {
+        "hostname": "shop.example.com",
+        "options": {}
+      },
+      "added": {
+        "hostname": "example.com",
+        "options": {
+          "wildcard": true
+        }
+      },
+      "same_owner": null,
+      "other_owner": "hostname_unavailable"
+    },
+    {
+      "existing": {
+        "hostname": "example.com",
+        "options": {
+          "wildcard": true
+        }
+      },
+      "added": {
+        "hostname": "a.b.example.com",
+        "options": {}
+      },
+      "same_owner": null,
+      "other_owner": "hostname_unavailable"
+    },
+    {
+      "existing": {
+        "hostname": "a.b.example.com",
+        "options": {}
+      },
+      "added": {
+        "hostname": "example.com",
+        "options": {
+          "wildcard": true
+        }
+      },
+      "same_owner": null,
+      "other_owner": "hostname_unavailable"
+    },
+    {
+      "existing": {
+        "hostname": "example.com",
+        "options": {
+          "wildcard": true
+        }
+      },
+      "added": {
+        "hostname": "shop.example.com",
+        "options": {
+          "wildcard": true
+        }
+      },
+      "same_owner": null,
+      "other_owner": "hostname_unavailable"
+    },
+    {
+      "existing": {
+        "hostname": "example.com",
+        "options": {
+          "wildcard": true
+        }
+      },
+      "added": {
+        "hostname": "notexample.com",
+        "options": {}
+      },
+      "same_owner": null,
+      "other_owner": null
+    },
+    {
+      "existing": {
+        "hostname": "notexample.com",
+        "options": {}
+      },
+      "added": {
+        "hostname": "example.com",
+        "options": {
+          "wildcard": true
+        }
+      },
+      "same_owner": null,
+      "other_owner": null
+    },
+    {
+      "existing": {
+        "hostname": "shop.example.com",
+        "options": {
+          "wildcard": true
+        }
+      },
+      "added": {
+        "hostname": "example.com",
+        "options": {}
+      },
+      "same_owner": null,
+      "other_owner": null
+    },
+    {
+      "existing": {
+        "hostname": "example.com",
+        "options": {}
+      },
+      "added": {
+        "hostname": "shop.example.com",
+        "options": {}
+      },
+      "same_owner": null,
+      "other_owner": null
+    }
+  ],
+  "resolving": [
+    {
+      "claims": [
+        {
+          "hostname": "example.com",
+          "options": {
+            "wildcard": true
+          },
+          "owner": "team:1"
+        },
+        {
+          "hostname": "shop.example.com",
+          "options": {},
+          "owner": "team:1"
+        }
+      ],
+      "matches": {
+        "example.com": "example.com",
+        "shop.example.com": "shop.example.com",
+        "www.example.com": "example.com",
+        "other.example.com": "example.com",
+        "a.b.example.com": null,
+        "notexample.com": null,
+        "com": null
+      }
+    },
+    {
+      "claims": [
+        {
+          "hostname": "example.com",
+          "options": {
+            "www_redirect": "root_to_www"
+          },
+          "owner": "team:1"
+        }
+      ],
+      "matches": {
+        "example.com": "example.com",
+        "www.example.com": "example.com",
+        "shop.example.com": null,
+        "www.www.example.com": null
+      }
+    },
+    {
+      "claims": [
+        {
+          "hostname": "example.com",
+          "options": {},
+          "owner": "team:1"
+        }
+      ],
+      "matches": {
+        "example.com": "example.com",
+        "www.example.com": null
+      }
+    }
+  ]
+}

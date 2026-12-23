@@ -7,6 +7,8 @@ A **claim** is one owner's request to use one hostname. It has a random ID that 
 | State | Meaning | Resolves |
 | --- | --- | --- |
 | `provisioning` | Creating the domain on Cloud | No |
+| `pre_verifying` | Zero downtime only. Waiting for the customer's ownership and certificate records | No |
+| `pre_verified` | Zero downtime only. Verified, and ready for the customer to switch their DNS | Yes |
 | `pending_dns` | Waiting for the customer's origin record | No |
 | `pending_tls` | DNS is correct, waiting for the certificate | No |
 | `active` | Ready to serve | Yes |
@@ -35,6 +37,23 @@ Problems only the operator can fix, such as an invalid token, are kept separatel
 | `create_unconfirmed` | Cloud has the hostname, but we cannot tell whether we created it |
 
 Dispatch `DomainNeedsOperator` when a write changes `operator_error` to a value that isn't null and differs from the one stored. Decide this under the row lock. Recording the same error again dispatches nothing. An error that was cleared and comes back is a new one. The event is for the operator, and it changes neither the state nor whether the claim resolves. If the same write announces other events, this one comes last.
+
+## Options
+
+An owner chooses these when they add a hostname. They never change afterwards: remove the claim and add it again to change them.
+
+| Option | Values | Default |
+| --- | --- | --- |
+| `zero_downtime` | Whether Cloud verifies the domain before the customer switches their DNS | `false` |
+| `cloudflare` | `none`, `dns` (Cloudflare hosts the DNS) or `proxy` (and proxies the hostname) | `none` |
+| `www_redirect` | None, `root_to_www` or `www_to_root` | None |
+| `wildcard` | Whether the claim also covers the subdomains of its hostname | `false` |
+
+A claim **covers** its hostname, `www.` before its hostname if it has a `www_redirect`, and every subdomain if it's a `wildcard`.
+
+A hostname that starts with `www.` can't have a `www_redirect`. That, and a `www.` name that would be too long, is an invalid hostname.
+
+A claim may not cover a reserved hostname. A `www_redirect` is refused if the `www.` name is reserved. A `wildcard` is refused if any reserved hostname or pattern is below its hostname, such as `app.example.com` or `*.eu.example.com` below `example.com`.
 
 ## Settings
 
@@ -66,7 +85,14 @@ It also exits with an error if any claim has an operator error.
 1. Normalize and validate the hostname.
 2. If another owner has a claim for it, fail with `hostname_unavailable`. Never say who.
 3. If this owner already has a claim for it, return that claim. If that claim is being removed, fail with `hostname_unavailable` until the cleanup ends.
-4. Otherwise create a claim in `provisioning`, and queue its creation on Cloud. A unique index on the hostname decides races.
+4. If another claim overlaps, fail with `hostname_unavailable`. These overlap:
+   - The `www.` name of either claim is the hostname of the other, whoever owns them. Cloud can't connect one name twice.
+   - The hostname of either claim is below the hostname of the other, that other claim is a `wildcard`, and the owners differ. An owner may add a hostname below their own wildcard.
+5. Otherwise create a claim in `provisioning` with its options, and queue its creation on Cloud.
+
+Adding a hostname that the owner already has returns the claim as it is, even if the options differ.
+
+A unique index can't see an overlap, so steps 2 to 5 run in one transaction that first locks a row in `cloud_domain_locks`. Every add uses the same row, named `add`, so that adds take turns. A lock for each group of hostnames isn't enough: the reads below also lock the gaps between rows on MySQL and MariaDB, so unrelated adds could deadlock. Create or update the row with one upsert, which locks it either way. Inserting it only if it's missing takes a weaker lock on some databases, and two transactions that then want the stronger one deadlock. Read the other claims with a locking read, because a database may otherwise answer from a snapshot that is older than the lock.
 
 The first owner to add a hostname holds it until they remove it. We don't check who owns a hostname. Cloud checks that it points to the application, which doesn't show which tenant it belongs to.
 
@@ -78,6 +104,31 @@ Read `hostname_status`, `ssl_status` and `origin_status` in this order:
 2. Any is `failed` or `disabled`: `needs_attention` with `setup_failed`.
 3. Hostname and origin are `verified`: `pending_tls`.
 4. Anything else, including values we do not know: `pending_dns`.
+
+Cloud reports separate statuses for the `www.` name and the wildcard. Combine each of the three statuses into one before applying the rules: `failed` or `disabled` if any name has it, else the first that isn't `verified`, else `verified`. The order is hostname, `www.`, wildcard. A name that the claim asked for but the response lacks has no status, which is not `verified`.
+
+### Zero downtime
+
+A `zero_downtime` claim goes from `provisioning` to `pre_verifying`. There and in `pre_verified`, these rules replace the ones above:
+
+1. All three are `verified`: `active`.
+2. Any is `failed` or `disabled`: `needs_attention` with `setup_failed`.
+3. In `pre_verifying`, the domain's `stage` is `origin` and the certificate status is `verified`: `pre_verified`. Dispatch `DomainPreVerified`.
+4. Anything else: no change of state.
+
+The hostname status may still be pending in `pre_verified`, because Cloud confirms the ownership of a proxied hostname only after the switch.
+
+A `pre_verified` claim resolves. Requests reach the application as soon as the customer's DNS changes, before the next check could see it. This is safe, because the customer has proven that they control the hostname.
+
+While a claim is `pre_verifying`, leave the origin records out of its DNS records, so that nobody switches too early. Leave them out too if it moves from there to `needs_attention`. Store them when it becomes `pre_verified` or `active`.
+
+`DomainDeactivated` is only for claims that were `active`, so a `pre_verified` claim that fails or is removed doesn't dispatch it.
+
+### Which request tells the status
+
+The list has only the statuses of the hostname itself. Get a claim's domain by ID too if the claim is `pre_verifying`, has a `www_redirect` or is a `wildcard`. Do this after the list, and only if the list has the domain. If that request answers 404, try again later: the list and the lookup disagree, so nothing is confirmed.
+
+### A domain that is gone
 
 A domain that is confirmed gone has no statuses: set all three to null, and move the claim to `needs_attention` with `setup_failed`. Never store a status that Cloud didn't return.
 
@@ -120,7 +171,13 @@ A create that timed out, or got a 5xx, may have succeeded. `create_sent_at` reco
 
 ## Resolving
 
-Return a domain only when a claim is `active`, its `hostname` equals the normalized request host, and its owner exists. Read only the local database.
+Return a domain only when a claim is `active` or `pre_verified`, it matches the normalized request host, and its owner exists. Read only the local database, with one query for the host and the host without its first label. Take the first match:
+
+1. The claim's hostname is the request host.
+2. The request host is the claim's hostname with `www.` before it, and the claim has a `www_redirect`.
+3. The request host is one label below the claim's hostname, and the claim is a `wildcard`. A wildcard certificate doesn't cover deeper names.
+
+If the owner of the first match is gone, return nothing. Never fall back to the next match, because it may belong to somebody else.
 
 A `*.laravel.cloud` host can never be claimed, so return nothing for it without a query. The host of `APP_URL` and the hostnames that the application reserves itself still need the query, because a customer may have connected one before it was reserved.
 
@@ -151,8 +208,8 @@ Checks run from delayed jobs, so that an idle application needs no frequent sche
 
 | Work | Interval |
 | --- | --- |
-| `pending_dns`, `pending_tls`, in the first 15 minutes after the attempt's create was sent | The start of the next minute |
-| `pending_dns`, `pending_tls`, after that | 5 minutes |
+| `pending_dns`, `pending_tls`, `pre_verifying`, `pre_verified`, in the first 15 minutes after the attempt's create was sent | The start of the next minute |
+| `pending_dns`, `pending_tls`, `pre_verifying`, `pre_verified`, after that | 5 minutes |
 | `provisioning`, `removing`, or after a failed request | 5 minutes |
 | `active` | 23 hours and 55 minutes |
 | `needs_attention` | Only when asked |
@@ -166,6 +223,10 @@ The two longest intervals end 5 minutes before a full hour. A job runs a little 
 ## Tested by each package, not by scenarios
 
 - Several owners adding the same hostname at the same time.
+- One owner adding a wildcard while another adds a hostname below it. Exactly one succeeds. The same for a `www_redirect` and its `www.` name.
+- Each kind of overlap, in both orders, and an owner adding a hostname below their own wildcard.
+- Resolving: an exact hostname wins over a wildcard, also when its owner is gone. A name two labels below a wildcard doesn't resolve.
+- A wildcard above a reserved hostname, and a `www_redirect` whose `www.` name is reserved.
 - Removal while a create request is in flight.
 - Overlapping polls reporting the same loss of readiness dispatch only one `DomainNeedsAttention`.
 - A list that ends on page 100 succeeds. A list with another page after that reports an operator error.
