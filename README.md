@@ -191,8 +191,6 @@ Event::listen(function (DomainPreVerified $event) {
 
 A pre-verified domain already resolves, so your application can serve requests as soon as the customer's DNS changes. It becomes `Active` after that. [Laravel Cloud gives up](https://cloud.laravel.com/docs/domains) if the customer takes too long, about 12 hours for the first step and 48 more for the second. The domain then needs attention.
 
-If Cloudflare proxies the hostname, Laravel Cloud confirms its ownership only after the switch. In our tests, some requests failed for up to 80 seconds until then. Domains without the proxy had no failed requests.
-
 ### Know who owns a domain
 
 The package leaves ownership checks to you. The first tenant to add a domain holds it until they remove it, and other tenants get `HostnameUnavailable`. That means:
