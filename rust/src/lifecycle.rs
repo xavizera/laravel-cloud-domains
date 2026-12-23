@@ -25,8 +25,9 @@ const MINUTE: Duration = Duration::from_mins(1);
 const DAY: Duration = Duration::from_hours(24);
 const PENDING_INTERVAL: Duration = Duration::from_mins(5);
 const FAST_WINDOW: Duration = Duration::from_mins(15);
-const ACTIVE_INTERVAL: Duration = DAY;
-const OPERATOR_INTERVAL: Duration = Duration::from_hours(1);
+// These two end 5 minutes early. A check due a full hour after a job ran would miss the hourly sync.
+const ACTIVE_INTERVAL: Duration = Duration::from_mins(24 * 60 - 5);
+const OPERATOR_INTERVAL: Duration = Duration::from_mins(55);
 const REFUSED_INTERVAL: Duration = MINUTE;
 const REFUSED_LIMIT: Duration = Duration::from_mins(5);
 const IDEMPOTENCY_WINDOW: Duration = DAY;

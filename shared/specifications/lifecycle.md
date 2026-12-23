@@ -154,12 +154,14 @@ Checks run from delayed jobs, so that an idle application needs no frequent sche
 | `pending_dns`, `pending_tls`, in the first 15 minutes after the attempt's create was sent | The start of the next minute |
 | `pending_dns`, `pending_tls`, after that | 5 minutes |
 | `provisioning`, `removing`, or after a failed request | 5 minutes |
-| `active` | 24 hours |
+| `active` | 23 hours and 55 minutes |
 | `needs_attention` | Only when asked |
-| After an operator error | 60 minutes |
+| After an operator error | 55 minutes |
 | `retry_limited` create | 1 minute, for 5 minutes in total |
 
 A check that got a wake runs at the start of the first minute after its interval ends. A check that got none runs at the next hourly sync.
+
+The two longest intervals end 5 minutes before a full hour. A job runs a little later than the sync that queued it, so a check due a full hour later would miss the next sync and wait for the one after it.
 
 ## Tested by each package, not by scenarios
 

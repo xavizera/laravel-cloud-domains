@@ -39,9 +39,10 @@ class DomainLifecycle
 
     private const FAST_WINDOW = 15 * 60;
 
-    private const ACTIVE_INTERVAL = 24 * 60 * 60;
+    // This and the next one end 5 minutes early. A check due a full hour after a job ran would miss the hourly sync.
+    private const ACTIVE_INTERVAL = (24 * 60 - 5) * 60;
 
-    private const OPERATOR_INTERVAL = 60 * 60;
+    private const OPERATOR_INTERVAL = 55 * 60;
 
     private const REFUSED_INTERVAL = 60;
 

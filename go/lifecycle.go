@@ -21,10 +21,12 @@ import (
 // changed it since it was read. They report false when they stopped.
 
 const (
-	pendingInterval   = 5 * time.Minute
-	fastWindow        = 15 * time.Minute
-	activeInterval    = 24 * time.Hour
-	operatorInterval  = time.Hour
+	pendingInterval = 5 * time.Minute
+	fastWindow      = 15 * time.Minute
+	// These two end 5 minutes early. A check due a full hour after a job ran
+	// would miss the hourly sync.
+	activeInterval    = 24*time.Hour - 5*time.Minute
+	operatorInterval  = 55 * time.Minute
 	refusedInterval   = time.Minute
 	refusedLimit      = 5 * time.Minute
 	idempotencyWindow = 24 * time.Hour
