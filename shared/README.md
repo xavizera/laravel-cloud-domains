@@ -25,6 +25,7 @@ Each scenario starts with an empty database, a fixed clock and no Cloud response
 | `add` | An owner adds a hostname. The job this queues runs in the next step that runs jobs. `as` names the claim for later steps. `error` is the expected error code |
 | `cloud` | Queue responses, by operation: `create`, `list`, `get`, `verify`, `delete`. A value is a file in `fixtures/cloud/`, a status code, or `timeout`. A second value for the same operation answers the next request. A request with no queued response fails the test |
 | `sync` | Run the scheduled sync and every job it dispatches |
+| `work` | Run the queued jobs whose delay has passed, without the scheduled sync |
 | `verify` / `remove` | Call that method on the claim, and run the jobs it dispatches |
 | `orphan` | Delete the claim's owner without removing its domains |
 | `environment` | Change the configured Cloud environment ID |
