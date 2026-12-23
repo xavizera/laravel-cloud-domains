@@ -5,6 +5,7 @@ namespace Xavizera\CloudDomains\Tests;
 use PHPUnit\Framework\Attributes\Test;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\Cloud\CloudDomain;
+use Xavizera\CloudDomains\Cloud\CloudName;
 use Xavizera\CloudDomains\DnsRecord;
 use Xavizera\CloudDomains\Exceptions\InvalidHostname;
 use Xavizera\CloudDomains\Hostname;
@@ -28,6 +29,24 @@ final class FixturesTest extends TestCase
     }
 
     #[Test]
+    public function refused_options(): void
+    {
+        $fixture = self::fixture('options.json')['refused'];
+
+        foreach ($fixture['cases'] as $case) {
+            $error = null;
+
+            try {
+                Hostname::parse($case['hostname'], $fixture['reserved'], self::domainOptions($case['options']));
+            } catch (InvalidHostname $e) {
+                $error = $e->reason;
+            }
+
+            $this->assertSame($case['error'], $error, (string) json_encode($case));
+        }
+    }
+
+    #[Test]
     public function statuses(): void
     {
         foreach (self::fixture('statuses.json')['cases'] as $case) {
@@ -41,7 +60,7 @@ final class FixturesTest extends TestCase
     public function dns_records(): void
     {
         foreach (self::fixture('dns-records.json')['cases'] as $case) {
-            $records = array_map(fn (DnsRecord $record) => $record->toArray(), CloudDomain::records($case['input']));
+            $records = array_map(fn (DnsRecord $record) => $record->toArray(), CloudName::records($case['input']));
 
             $this->assertEquals($case['output'], $records, $case['name']);
         }

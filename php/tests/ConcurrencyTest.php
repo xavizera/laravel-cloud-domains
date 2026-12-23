@@ -8,13 +8,16 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use ReflectionMethod;
 use Throwable;
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
+use Xavizera\CloudDomains\DomainOptions;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Enums\OperatorError;
+use Xavizera\CloudDomains\Enums\WwwRedirect;
 use Xavizera\CloudDomains\Events\DomainActivated;
 use Xavizera\CloudDomains\Events\DomainDeactivated;
 use Xavizera\CloudDomains\Events\DomainNeedsAttention;
@@ -225,6 +228,44 @@ final class ConcurrencyTest extends TestCase
         $this->assertNull(DB::table('teams')->where('id', Domain::query()->value('owner_id'))->value('name'));
     }
 
+    /**
+     * Half of the owners add a domain that covers the name which the other half adds.
+     */
+    #[Test]
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function parallel_owners_never_get_domains_that_overlap(bool $wildcard): void
+    {
+        $teams = array_map(fn () => $this->team(), range(1, self::WORKERS));
+        $covering = $wildcard ? new DomainOptions(wildcard: true) : new DomainOptions(wwwRedirect: WwwRedirect::WwwToRoot);
+
+        $this->parallel(function (int $worker) use ($teams, $covering) {
+            try {
+                $worker % 2 === 0
+                    ? $teams[$worker]->addCustomDomain('example.com', $covering)
+                    : $teams[$worker]->addCustomDomain('www.example.com');
+            } catch (HostnameUnavailable) {
+                //
+            }
+        });
+
+        $this->assertSame(1, Domain::query()->count());
+    }
+
+    #[Test]
+    public function parallel_owners_can_add_different_hostnames(): void
+    {
+        $teams = array_map(fn () => $this->team(), range(1, self::WORKERS));
+
+        $this->parallel(function (int $worker) use ($teams) {
+            for ($i = 0; $i < 10; $i++) {
+                $teams[$worker]->addCustomDomain("tenant{$worker}-{$i}.example", new DomainOptions(wildcard: $i % 2 === 0));
+            }
+        });
+
+        $this->assertSame(self::WORKERS * 10, Domain::query()->count());
+    }
+
     #[Test]
     public function parallel_requests_make_one_domain_per_owner(): void
     {
@@ -302,7 +343,7 @@ final class ConcurrencyTest extends TestCase
 
                 // Leave without running PHPUnit's shutdown code in the child.
                 DB::disconnect();
-                posix_kill(posix_getpid(), $failed ? SIGTERM : SIGKILL);
+                posix_kill(posix_getpid(), $failed ? SIGABRT : SIGKILL);
             }
 
             $children[] = $pid;

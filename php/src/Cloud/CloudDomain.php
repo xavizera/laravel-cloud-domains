@@ -3,6 +3,7 @@
 namespace Xavizera\CloudDomains\Cloud;
 
 use Xavizera\CloudDomains\DnsRecord;
+use Xavizera\CloudDomains\DomainOptions;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
 
@@ -14,15 +15,16 @@ use Xavizera\CloudDomains\Enums\DomainState;
 final readonly class CloudDomain
 {
     /**
-     * @param  list<DnsRecord>|null  $dnsRecords  Null when the response had no records, as in lists.
+     * @param  CloudName  $root  The hostname itself.
+     * @param  CloudName|null  $www  Null in lists, as are the wildcard and the stage.
      */
     public function __construct(
         public string $id,
         public string $name,
-        public ?string $hostnameStatus,
-        public ?string $sslStatus,
-        public ?string $originStatus,
-        public ?array $dnsRecords = null,
+        public CloudName $root,
+        public ?CloudName $www = null,
+        public ?CloudName $wildcard = null,
+        public ?string $stage = null,
     ) {}
 
     /**
@@ -38,15 +40,64 @@ final readonly class CloudDomain
         }
 
         $string = fn (string $key): ?string => is_string($attributes[$key] ?? null) ? $attributes[$key] : null;
+        $name = fn (string $key): ?CloudName => is_array($attributes[$key] ?? null) ? CloudName::fromAttributes($attributes[$key]) : null;
 
         return new self(
             $id,
             $string('name') ?? '',
-            $string('hostname_status'),
-            $string('ssl_status'),
-            $string('origin_status'),
-            is_array($attributes['dns_records'] ?? null) ? self::records($attributes['dns_records']) : null,
+            CloudName::fromAttributes($attributes),
+            $name('www'),
+            $name('wildcard'),
+            $string('stage'),
         );
+    }
+
+    /**
+     * Combine the statuses of every name that the options ask for: hostname, certificate and origin.
+     *
+     * @return array{string|null, string|null, string|null}
+     */
+    public function statuses(DomainOptions $options): array
+    {
+        $names = $this->names($options);
+
+        $combine = function (int $index) use ($names): ?string {
+            $statuses = array_map(fn (?CloudName $name) => $name?->statuses[$index], $names);
+
+            foreach ([fn ($status) => in_array($status, ['failed', 'disabled'], true), fn ($status) => $status !== 'verified'] as $isWorse) {
+                foreach ($statuses as $status) {
+                    if ($isWorse($status)) {
+                        return $status;
+                    }
+                }
+            }
+
+            return 'verified';
+        };
+
+        return [$combine(0), $combine(1), $combine(2)];
+    }
+
+    /**
+     * List the records of every name that the options ask for, each only once. Null if the response had none, as in lists.
+     *
+     * @return list<DnsRecord>|null
+     */
+    public function records(DomainOptions $options): ?array
+    {
+        if ($this->root->records === null) {
+            return null;
+        }
+
+        $records = [];
+
+        foreach ($this->names($options) as $name) {
+            foreach ($name->records ?? [] as $record) {
+                $records[serialize([$record->type, $record->name, $record->value])] ??= $record;
+            }
+        }
+
+        return array_values($records);
     }
 
     /**
@@ -67,30 +118,16 @@ final readonly class CloudDomain
     }
 
     /**
-     * @param  array<mixed>  $records
-     * @return list<DnsRecord>
+     * The names that the options ask for. One that the response lacks is null.
+     *
+     * @return list<CloudName|null>
      */
-    public static function records(array $records): array
+    private function names(DomainOptions $options): array
     {
-        $certificates = is_array($records['ssl'] ?? null) ? array_values($records['ssl']) : [];
-
-        $candidates = [
-            [$records['pre_verification'] ?? null, 'ownership'],
-            ...array_map(fn ($record) => [$record, 'certificate'], [...$certificates, $records['dcv'] ?? null]),
-            [$records['origin'] ?? $records['origin_cname'] ?? null, 'origin'],
+        return [
+            $this->root,
+            ...($options->wwwRedirect !== null ? [$this->www] : []),
+            ...($options->wildcard ? [$this->wildcard] : []),
         ];
-
-        $normalized = [];
-
-        foreach ($candidates as [$record, $purpose]) {
-            if (is_array($record)
-                && is_string($record['type'] ?? null)
-                && is_string($record['name'] ?? null) && $record['name'] !== ''
-                && is_string($record['value'] ?? null) && $record['value'] !== '') {
-                $normalized[] = new DnsRecord($record['type'], $record['name'], $record['value'], $purpose);
-            }
-        }
-
-        return $normalized;
     }
 }

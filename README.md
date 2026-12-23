@@ -11,7 +11,7 @@ $domain->dnsRecords(); // What your customer has to publish
 The package creates the domain on Laravel Cloud, shows your customer the DNS records that Cloud asks for, and follows the domain until it's ready. Your application then finds the right tenant for each request in its own database, without calling Laravel Cloud.
 
 > [!NOTE]
-> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud with all three packages.
+> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud with all three packages. The [domain options](#choose-how-it-connects) haven't been tested there yet.
 
 | Language | Guide |
 | --- | --- |
@@ -37,6 +37,15 @@ Publish the migration and run it. If your tenants have UUID or ULID keys, change
 php artisan vendor:publish --tag=cloud-domains-migrations
 php artisan migrate
 ```
+
+If you upgrade from a version before 0.4, publish only the new migration:
+
+```bash
+php artisan vendor:publish --tag=cloud-domains-upgrade-0.4
+php artisan migrate
+```
+
+Run it before the new version handles requests or jobs, because it needs the new columns. Your domains keep working as they did, and the previous version can still add domains until you replace it. Use the options only once every process runs the new version, because the previous one ignores them.
 
 ### Connect Laravel Cloud
 
@@ -114,6 +123,41 @@ The package doesn't know who may manage a team's domains, so authorize the user 
 
 [Read what can go wrong](#know-who-owns-a-domain) if you don't check.
 
+Adding domains takes turns. If you add one inside a transaction of your own, keep it short, because other requests that add a domain wait until it ends.
+
+### Choose how it connects
+
+By default, a customer publishes one A record, and the domain connects after that. Pass `DomainOptions` to change that for a domain:
+
+```php
+use Xavizera\CloudDomains\DomainOptions;
+use Xavizera\CloudDomains\Enums\Cloudflare;
+use Xavizera\CloudDomains\Enums\WwwRedirect;
+
+$team->addCustomDomain('example.com', new DomainOptions(
+    zeroDowntime: true,
+    cloudflare: Cloudflare::Proxy,
+    wwwRedirect: WwwRedirect::WwwToRoot,
+    wildcard: true,
+));
+```
+
+| Option | What it does |
+| --- | --- |
+| `zeroDowntime` | Verifies the domain before your customer switches their DNS. Use it for a domain that already serves a live site. [See the steps](#move-a-live-site-without-downtime) |
+| `cloudflare` | `Dns` if the customer's DNS is on Cloudflare, or `Proxy` if Cloudflare also proxies the domain. They get CNAME records instead of A records |
+| `wwwRedirect` | Also connects the `www.` name, and redirects `WwwToRoot` or `RootToWww`. Both names resolve to the same domain |
+| `wildcard` | Also connects every subdomain, such as `shop.example.com`. They all resolve to the same domain |
+
+Options can't change later. Remove the domain and add it again instead. Adding a domain that the team already has returns it with the options it has.
+
+With a `www` redirect or a wildcard, the domain becomes active only once every name is verified, so your customer has to publish all the records.
+
+A wildcard belongs to one tenant. Nobody else can add a hostname below it, and adding it fails with `HostnameUnavailable` if another tenant already has one there. The same tenant can add `shop.example.com` as its own domain, which then wins over the wildcard. Deeper names, such as `a.shop.example.com`, don't resolve through a wildcard. A wildcard above one of your [reserved hostnames](#configuration), such as the host of `APP_URL`, is refused.
+
+> [!WARNING]
+> A tenant can add a wildcard for a name they don't own, even for a shared suffix such as `co.uk`. It won't connect, but nobody else can add a hostname below it until you remove it. If you don't trust every tenant, verify who owns a domain before you add a wildcard for it. You can also add shared suffixes to `reserved`, which doesn't stop anyone from adding `example.co.uk`.
+
 ### Show the DNS records
 
 ```blade
@@ -126,7 +170,26 @@ The package doesn't know who may manage a team's domains, so authorize the user 
 @endforeach
 ```
 
-`dnsRecords()` returns the records that Laravel Cloud asks for, usually one A record. It's empty for a few seconds after you add a domain, while a job creates it there. The package checks every minute for the first 15 minutes, then every five minutes. Call `$domain->verify()` to check sooner, for example from a button.
+`dnsRecords()` returns the records that Laravel Cloud asks for, usually one A record. Each has a `purpose`: `ownership`, `certificate` or `origin`. Tell your customers to keep the `certificate` records, because Laravel Cloud renews the certificate with them. On Cloudflare, those must be set to "DNS only", even if the domain itself is proxied.
+
+The list is empty for a few seconds after you add a domain, while a job creates it there. The package checks every minute for the first 15 minutes, then every five minutes. Call `$domain->verify()` to check sooner, for example from a button.
+
+### Move a live site without downtime
+
+A domain with `zeroDowntime` takes two steps, so tell your customer when to do each:
+
+1. While the domain is `PreVerifying`, `dnsRecords()` has only the records that prove ownership and issue the certificate. The customer publishes those, and their current site keeps running.
+2. Once the domain is `PreVerified`, `DomainPreVerified` is dispatched and `dnsRecords()` has the origin records too. The customer switches to those.
+
+```php
+use Xavizera\CloudDomains\Events\DomainPreVerified;
+
+Event::listen(function (DomainPreVerified $event) {
+    $event->domain->owner->notify(new SwitchYourDns($event->domain));
+});
+```
+
+A pre-verified domain already resolves, so your application can serve requests as soon as the customer's DNS changes. It becomes `Active` after that. [Laravel Cloud gives up](https://cloud.laravel.com/docs/domains) if the customer takes too long, about 12 hours for the first step and 48 more for the second. The domain then needs attention.
 
 ### Know who owns a domain
 
@@ -156,7 +219,9 @@ Schedule::command('cloud-domains:prune')->daily();
 | `$domain->state` | Meaning |
 | --- | --- |
 | `Provisioning` | Creating the domain on Laravel Cloud |
-| `PendingDns` | Waiting for the A record |
+| `PreVerifying` | With `zeroDowntime`: waiting for the ownership and certificate records |
+| `PreVerified` | With `zeroDowntime`: ready for the customer to switch their DNS. Resolves already |
+| `PendingDns` | Waiting for the origin records |
 | `PendingTls` | Waiting for the certificate |
 | `Active` | Ready |
 | `NeedsAttention` | Couldn't be connected, or is gone from Laravel Cloud |
@@ -172,7 +237,7 @@ Schedule::command('cloud-domains:prune')->daily();
 
 If Laravel Cloud can't be reached or gives no clear answer, active domains keep resolving and the package tries again later. A domain stops resolving only when you remove it, or when Laravel Cloud confirms that it's gone. Active domains are checked once a day, so that can take a day to notice.
 
-These events are dispatched as things change: `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved`.
+These events are dispatched as things change: `DomainPreVerified`, `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved`.
 
 ### Know when you have to act
 
@@ -213,7 +278,7 @@ Route::middleware(ResolveCustomDomain::class)->group(function () {
 });
 ```
 
-Only active domains with an existing owner resolve. If your application limits its trusted hosts, allow your customers' domains there too.
+Only active and pre-verified domains with an existing owner resolve. If your application limits its trusted hosts, allow your customers' domains there too.
 
 ### Remove a domain
 
@@ -257,11 +322,10 @@ $fake->activate($domain);
 $this->get('https://portal.example.com')->assertOk();
 ```
 
-Use `provision`, `activate`, `fail` and `finishRemoval` to move a domain along.
+Use `provision`, `preVerify`, `activate`, `fail` and `finishRemoval` to move a domain along.
 
 ## Limitations
 
-- Wildcard domains and `www` redirects aren't supported. Add `www.example.com` as its own domain.
 - Enter international domains in their `xn--` form.
 - The package learns about problems only from Laravel Cloud's API. If a customer changes or deletes their DNS record after connecting, Laravel Cloud may still report the domain as verified, so it stays `Active` here.
 - Environments behind your own load balancer haven't been tested.

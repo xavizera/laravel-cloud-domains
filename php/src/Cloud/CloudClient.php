@@ -6,6 +6,8 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
+use Xavizera\CloudDomains\DomainOptions;
+use Xavizera\CloudDomains\Enums\Cloudflare;
 use Xavizera\CloudDomains\Enums\OperatorError;
 use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 
@@ -27,7 +29,7 @@ class CloudClient
         private readonly ?string $token,
     ) {}
 
-    public function create(string $environment, string $hostname, string $idempotencyKey): Result
+    public function create(string $environment, string $hostname, DomainOptions $options, string $idempotencyKey): Result
     {
         return $this->send(
             'create',
@@ -35,11 +37,15 @@ class CloudClient
                 ->withHeader('Idempotency-Key', $idempotencyKey)
                 ->post($this->path('environments', $environment, 'domains'), [
                     'name' => $hostname,
-                    'www_redirect' => null,
-                    'wildcard_enabled' => false,
-                    'allow_downtime' => true,
-                    'cloudflare_strategy' => 'none',
-                    'verification_method' => 'real_time',
+                    'www_redirect' => $options->wwwRedirect?->value,
+                    'wildcard_enabled' => $options->wildcard,
+                    'allow_downtime' => ! $options->zeroDowntime,
+                    'cloudflare_strategy' => match ($options->cloudflare) {
+                        Cloudflare::None => 'none',
+                        Cloudflare::Dns => 'dns',
+                        Cloudflare::Proxy => 'dns_proxy',
+                    },
+                    'verification_method' => $options->zeroDowntime ? 'pre_verification' : 'real_time',
                 ]),
         );
     }

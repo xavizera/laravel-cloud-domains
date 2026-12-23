@@ -5,6 +5,8 @@ namespace Xavizera\CloudDomains\Enums;
 enum DomainState: string
 {
     case Provisioning = 'provisioning';
+    case PreVerifying = 'pre_verifying';
+    case PreVerified = 'pre_verified';
     case PendingDns = 'pending_dns';
     case PendingTls = 'pending_tls';
     case Active = 'active';
@@ -18,7 +20,27 @@ enum DomainState: string
      */
     public static function polled(): array
     {
-        return [self::PendingDns, self::PendingTls, self::Active];
+        return [...self::pending(), self::Active];
+    }
+
+    /**
+     * The states of a setup that Laravel Cloud is still checking.
+     *
+     * @return list<self>
+     */
+    public static function pending(): array
+    {
+        return [self::PreVerifying, self::PreVerified, self::PendingDns, self::PendingTls];
+    }
+
+    /**
+     * The states in which a domain resolves to its owner.
+     *
+     * @return list<self>
+     */
+    public static function resolved(): array
+    {
+        return [self::PreVerified, self::Active];
     }
 
     /**

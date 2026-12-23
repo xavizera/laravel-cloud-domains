@@ -12,20 +12,38 @@ final class Hostname
     private const MAX_LENGTH = 253;
 
     /**
-     * Normalize a hostname that a customer entered.
+     * Normalize a hostname that a customer entered, and check every name that its options cover.
      *
      * @param  list<string>  $reserved
      *
      * @throws InvalidHostname
      */
-    public static function parse(string $hostname, array $reserved = []): string
+    public static function parse(string $hostname, array $reserved = [], DomainOptions $options = new DomainOptions): string
     {
         $normalized = self::normalize($hostname) ?? throw InvalidHostname::invalid();
+        $names = [$normalized];
+
+        if ($options->wwwRedirect !== null) {
+            if (str_starts_with($normalized, 'www.') || strlen($normalized) + 4 > self::MAX_LENGTH) {
+                throw InvalidHostname::invalid();
+            }
+
+            $names[] = 'www.'.$normalized;
+        }
 
         foreach ($reserved as $pattern) {
             $pattern = strtolower(trim($pattern));
 
-            if ($normalized === $pattern || (str_starts_with($pattern, '*.') && str_ends_with($normalized, substr($pattern, 1)))) {
+            $isWildcard = str_starts_with($pattern, '*.');
+
+            foreach ($names as $name) {
+                if ($name === $pattern || ($isWildcard && str_ends_with($name, substr($pattern, 1)))) {
+                    throw InvalidHostname::reserved();
+                }
+            }
+
+            // A customer's wildcard would cover what is reserved below it.
+            if ($options->wildcard && str_ends_with($isWildcard ? substr($pattern, 1) : $pattern, '.'.$normalized)) {
                 throw InvalidHostname::reserved();
             }
         }

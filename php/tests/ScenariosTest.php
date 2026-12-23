@@ -112,7 +112,7 @@ final class ScenariosTest extends TestCase
     }
 
     /**
-     * @param  array<string, string>  $add
+     * @param  array<string, mixed>  $add
      */
     private function stepAdd(array $add, string $message): void
     {
@@ -120,7 +120,7 @@ final class ScenariosTest extends TestCase
         $error = null;
 
         try {
-            $domain = $team->addCustomDomain($add['hostname']);
+            $domain = $team->addCustomDomain($add['hostname'], self::domainOptions($add['options'] ?? []));
 
             if (isset($add['as'])) {
                 $this->claims[$add['as']] = $domain->id;
@@ -207,6 +207,10 @@ final class ScenariosTest extends TestCase
             $domain = $this->claim($name);
 
             $this->assertSame($statuses, [$domain->hostname_status, $domain->ssl_status, $domain->origin_status], "Statuses of {$name}. {$message}");
+        }
+
+        foreach ($expect['records'] ?? [] as $name => $purposes) {
+            $this->assertSame($purposes, array_column($this->claim($name)->dnsRecords(), 'purpose'), "Records of {$name}. {$message}");
         }
 
         foreach ($expect['resolves_to'] as $hostname => $owner) {

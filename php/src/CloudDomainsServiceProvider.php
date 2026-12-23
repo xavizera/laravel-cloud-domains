@@ -37,6 +37,13 @@ final class CloudDomainsServiceProvider extends ServiceProvider
             __DIR__.'/../database/migrations' => database_path('migrations'),
         ], 'cloud-domains-migrations');
 
+        // Publishing every migration again would create the first table twice.
+        $options = '2026_12_24_000000_add_options_to_cloud_domains_table.php';
+
+        $this->publishesMigrations([
+            __DIR__.'/../database/migrations/'.$options => database_path('migrations/'.$options),
+        ], 'cloud-domains-upgrade-0.4');
+
         $this->commands([SyncCommand::class, StatusCommand::class, PruneCommand::class]);
 
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
