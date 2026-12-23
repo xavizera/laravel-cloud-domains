@@ -174,9 +174,8 @@ async fn reserved_and_invalid_hostnames_are_refused(app: Application) -> laravel
 }
 
 #[laravel::test(app = create_with_reserved_hostnames)]
-async fn the_applications_own_hosts_resolve_to_nothing_without_a_query(app: Application) -> laravel::Result<()> {
+async fn only_cloud_hosts_resolve_to_nothing_without_a_query(app: Application) -> laravel::Result<()> {
     let mut domain = add(&new_team().await?).await?;
-    // Replacing Laravel Cloud keeps the application's own hosts.
     FakeCloud::new(&app).activate(&mut domain).await;
     // The customer connected this one before the application reserved it.
     update!(domain {
@@ -185,14 +184,20 @@ async fn the_applications_own_hosts_resolve_to_nothing_without_a_query(app: Appl
     .await?;
     let queries = count_queries();
 
-    for hostname in ["app.example.net", "APP.example.net.", "x.laravel.cloud", "localhost"] {
+    for hostname in ["x.laravel.cloud", "X.laravel.cloud.", "localhost"] {
         assert_eq!(resolved_owner(hostname).await?, None, "{hostname}");
     }
     assert_eq!(queries.load(Ordering::SeqCst), 0);
 
     assert!(resolved_owner("x.saas.example").await?.is_some());
     assert!(queries.load(Ordering::SeqCst) > 0);
-    assert_eq!(resolved_owner("sub.app.example.net").await?, None);
+
+    // This one connected before it became the host of `APP_URL`.
+    update!(domain {
+        hostname: "app.example.net".to_owned()
+    })
+    .await?;
+    assert!(resolved_owner("app.example.net").await?.is_some());
 
     Ok(())
 }
@@ -386,7 +391,7 @@ async fn the_middleware_shares_the_domain_and_its_owner(app: Application) -> lar
 #[laravel::test(app = create_without_tables)]
 async fn the_middleware_reports_a_database_error(app: Application) {
     app.get("https://portal.example.com/tenant").await.assert_status(500);
-    app.get("https://app.example.net/tenant")
+    app.get("https://my-app.laravel.cloud/tenant")
         .await
         .assert_ok()
         .assert_see("nobody");
@@ -700,13 +705,13 @@ async fn pruning_removes_only_old_setups_that_never_connected(app: Application) 
     };
     let events = event::fake();
 
-    for days in ["0", "-1", "1.5", "week", ""] {
+    for days in ["0", "-1", "1.5", "week", "", "3651", "99999999999999"] {
         app.command(&format!("cloud-domains:prune --days='{days}'"))
             .await
             .assert_exit_code(1)
-            .assert_error_output_contains("--days must be a whole number of at least 1.");
+            .assert_error_output_contains("--days must be a whole number from 1 to 3650.");
     }
-    app.command("cloud-domains:prune --days=99999999999999")
+    app.command("cloud-domains:prune --days=3650")
         .await
         .assert_successful()
         .assert_error_output_contains("Removed 0 domains.");

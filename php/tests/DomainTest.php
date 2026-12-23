@@ -97,6 +97,7 @@ final class DomainTest extends TestCase
         $connected = $domain('connected', ['activated_at' => now()->subYear()]);
         $pending = $domain('pending', ['state' => DomainState::PendingDns]);
 
+        $this->artisan('cloud-domains:prune', ['--days' => '3650'])->expectsOutputToContain('Removed 0 domains.')->assertSuccessful();
         $this->artisan('cloud-domains:prune')->expectsOutputToContain('Removed 1 domain.')->assertSuccessful();
 
         $states = fn () => array_map(fn (Domain $domain) => $domain->fresh()?->state, [$old, $recent, $connected, $pending]);
@@ -140,13 +141,15 @@ final class DomainTest extends TestCase
     #[TestWith(['1.5'])]
     #[TestWith(['week'])]
     #[TestWith([''])]
+    #[TestWith(['3651'])]
+    #[TestWith(['9223372036854775807'])]
     public function pruning_needs_a_whole_number_of_days(string $days): void
     {
         $domain = CloudDomains::fake()->fail($this->team()->addCustomDomain('portal.example.com'));
         $this->travel(1)->year();
 
         $this->artisan('cloud-domains:prune', ['--days' => $days])
-            ->expectsOutputToContain('--days must be a whole number of at least 1.')
+            ->expectsOutputToContain('--days must be a whole number from 1 to 3650.')
             ->assertFailed();
 
         $this->assertSame(DomainState::NeedsAttention, $domain->refresh()->state);
@@ -276,14 +279,14 @@ final class DomainTest extends TestCase
     }
 
     #[Test]
-    public function the_applications_own_hosts_resolve_to_nothing_without_a_query(): void
+    public function only_cloud_hosts_resolve_to_nothing_without_a_query(): void
     {
         $domain = CloudDomains::fake()->activate($this->team()->addCustomDomain('portal.example.com'));
         config(['cloud-domains.reserved' => ['*.example.com']]);
 
         DB::enableQueryLog();
 
-        foreach (['app.example.net', 'APP.example.net.', 'my-app.laravel.cloud'] as $hostname) {
+        foreach (['my-app.laravel.cloud', 'MY-APP.laravel.cloud.', 'localhost'] as $hostname) {
             $this->assertNull(CloudDomains::resolve($hostname));
         }
 
@@ -292,10 +295,9 @@ final class DomainTest extends TestCase
         // This one connected before the application reserved it.
         $this->assertTrue(CloudDomains::resolve('portal.example.com')?->is($domain));
 
-        // Only the exact host of APP_URL is the application's own.
-        DB::flushQueryLog();
-        $this->assertNull(CloudDomains::resolve('x.app.example.net'));
-        $this->assertCount(1, DB::getQueryLog());
+        // This one connected before it became the host of APP_URL.
+        config(['cloud-domains.reserved' => [], 'app.url' => 'https://portal.example.com']);
+        $this->assertTrue(CloudDomains::resolve('portal.example.com')?->is($domain));
     }
 
     #[Test]
@@ -660,6 +662,19 @@ final class DomainTest extends TestCase
         });
 
         $this->assertSame(['00:02:01'], $this->wakes());
+    }
+
+    #[Test]
+    public function asking_for_a_check_queues_a_wake(): void
+    {
+        $this->travelTo('2026-01-01 00:00:20');
+        $domain = CloudDomains::fake()->activate($this->team()->addCustomDomain('portal.example.com'));
+        DB::table('jobs')->delete();
+        $this->travelTo('2026-01-01 01:00:20');
+
+        $domain->verify();
+
+        $this->assertSame(['01:01:01'], $this->wakes());
     }
 
     #[Test]

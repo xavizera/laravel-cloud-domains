@@ -136,8 +136,8 @@ func (p *pruneCommand) Flags(flags *flag.FlagSet) {
 }
 
 func (p *pruneCommand) Run(ctx context.Context, c *console.Console) error {
-	if p.days < 1 {
-		return errors.New("--days must be a whole number of at least 1.")
+	if p.days < 1 || p.days > 3650 {
+		return errors.New("--days must be a whole number from 1 to 3650.")
 	}
 
 	removed, err := p.domains.prune(ctx, p.days)

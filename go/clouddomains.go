@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
-	"slices"
 	"strings"
 
 	laravel "go.laravel.com"
@@ -74,11 +73,12 @@ type Config struct {
 type CloudDomains struct {
 	configure []func(config *Config)
 	config    Config
-	// ownHosts are the application's own hosts, which nobody can ever claim.
-	// reserved adds the ones that the settings reserve.
-	ownHosts, reserved []string
-	cloud              cloud.API
+	reserved  []string
+	cloud     cloud.API
 }
+
+// cloudHosts can never be a customer's domain.
+const cloudHosts = "*.laravel.cloud"
 
 // New returns the package. Each configure function changes the settings that
 // the package read from the environment.
@@ -105,11 +105,10 @@ func (c *CloudDomains) Register(app *laravel.Registrar) error {
 		c.config.Environment = ""
 	}
 
-	c.ownHosts = []string{"*.laravel.cloud"}
+	c.reserved = append([]string{cloudHosts}, c.config.Reserved...)
 	if app, err := url.Parse(app.Config().App.URL); err == nil && app.Hostname() != "" {
-		c.ownHosts = append(c.ownHosts, app.Hostname())
+		c.reserved = append(c.reserved, app.Hostname())
 	}
-	c.reserved = slices.Concat(c.ownHosts, c.config.Reserved)
 	c.cloud = cloud.NewClient(c.config.Token)
 
 	app.Services(c)
@@ -182,11 +181,11 @@ func identify[T any](owner *T) (ownerType, ownerID string) {
 
 // Resolve returns the active domain for a request's host with its Owner loaded,
 // or nil if there is none. It reads only the database, and not even that for
-// the host of APP_URL and *.laravel.cloud.
+// *.laravel.cloud.
 func Resolve(ctx context.Context, hostname string) (*Domain, error) {
-	// Hostnames in Config.Reserved still need the query, because one may have
+	// The other reserved hostnames still need the query, because one may have
 	// connected before it was reserved.
-	hostname, err := parseHostname(hostname, From(ctx).ownHosts)
+	hostname, err := parseHostname(hostname, []string{cloudHosts})
 	if err != nil {
 		return nil, nil
 	}

@@ -25,8 +25,9 @@ const MINUTE: Duration = Duration::from_mins(1);
 const DAY: Duration = Duration::from_hours(24);
 const PENDING_INTERVAL: Duration = Duration::from_mins(5);
 const FAST_WINDOW: Duration = Duration::from_mins(15);
-const ACTIVE_INTERVAL: Duration = DAY;
-const OPERATOR_INTERVAL: Duration = Duration::from_hours(1);
+// These two end 5 minutes early. A check due a full hour after a job ran would miss the hourly sync.
+const ACTIVE_INTERVAL: Duration = Duration::from_mins(24 * 60 - 5);
+const OPERATOR_INTERVAL: Duration = Duration::from_mins(55);
 const REFUSED_INTERVAL: Duration = MINUTE;
 const REFUSED_LIMIT: Duration = Duration::from_mins(5);
 const IDEMPOTENCY_WINDOW: Duration = DAY;
@@ -38,11 +39,13 @@ const PROCESSED: [State; 2] = [State::Provisioning, State::Removing];
 /// The states that wait for Laravel Cloud.
 const POLLED: [State; 3] = [State::PendingDns, State::PendingTls, State::Active];
 
+/// Hosts that can never be a customer's domain.
+pub(crate) const CLOUD_HOSTS: &str = "*.laravel.cloud";
+
 /// The package's service.
 pub(crate) struct CloudDomains {
     pub(crate) config: CloudDomainsConfig,
-    /// The application's own hosts, which can never be a customer's domain.
-    pub(crate) own_hosts: Vec<String>,
+    reserved: Vec<String>,
     pub(crate) cloud: Cloud,
 }
 
@@ -83,8 +86,9 @@ impl CloudDomains {
     }
 
     pub(crate) fn with(config: CloudDomainsConfig, app_url: &str, cloud: Cloud) -> Self {
-        let mut own_hosts = vec!["*.laravel.cloud".to_owned()];
-        own_hosts.extend(
+        let mut reserved = vec![CLOUD_HOSTS.to_owned()];
+        reserved.extend(config.reserved.iter().cloned());
+        reserved.extend(
             Url::parse(app_url)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned)),
@@ -92,7 +96,7 @@ impl CloudDomains {
 
         Self {
             config,
-            own_hosts,
+            reserved,
             cloud,
         }
     }
@@ -103,8 +107,7 @@ impl CloudDomains {
     }
 
     pub(crate) async fn add(&self, owner_type: &str, owner_id: &str, hostname: &str) -> Result<Domain, AddDomainError> {
-        let reserved = [self.own_hosts.as_slice(), &self.config.reserved].concat();
-        let hostname = hostname::parse(hostname, &reserved)?;
+        let hostname = hostname::parse(hostname, &self.reserved)?;
         self.configured()?;
 
         // Parallel requests for one hostname can deadlock on its unique index.
@@ -231,12 +234,8 @@ impl CloudDomains {
 
     /// Removes the domains that never connected and haven't changed for a number of days. Returns
     /// how many.
-    pub(crate) async fn prune(&self, days: u64) -> laravel::Result<usize> {
-        // No domain is older than the epoch, and some databases can't compare with much earlier times.
-        let last_change = now()
-            .checked_sub(DAY.saturating_mul(days.try_into().unwrap_or(u32::MAX)))
-            .unwrap_or(Timestamp::UNIX_EPOCH)
-            .max(Timestamp::UNIX_EPOCH);
+    pub(crate) async fn prune(&self, days: u32) -> laravel::Result<usize> {
+        let last_change = now() - DAY * days;
         let mut removed = 0;
 
         for id in abandoned(last_change).pluck(Domain::id).await? {

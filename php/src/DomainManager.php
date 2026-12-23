@@ -13,6 +13,8 @@ use Xavizera\CloudDomains\Jobs\WakeDomains;
 
 class DomainManager
 {
+    private const CLOUD_HOSTS = '*.laravel.cloud';
+
     public function __construct(private readonly Repository $config) {}
 
     /**
@@ -23,10 +25,7 @@ class DomainManager
      */
     public function add(Model $owner, string $hostname): Domain
     {
-        $hostname = Hostname::parse($hostname, array_values(array_filter([
-            ...$this->ownHosts(),
-            ...$this->config->array('cloud-domains.reserved'),
-        ])));
+        $hostname = Hostname::parse($hostname, $this->reserved());
 
         MissingConfiguration::check($this->config);
 
@@ -63,8 +62,8 @@ class DomainManager
     public function resolve(string $hostname): ?Domain
     {
         try {
-            // Reserved hostnames still need the query, because one may have connected before it was reserved.
-            $hostname = Hostname::parse($hostname, $this->ownHosts());
+            // The other reserved hostnames still need the query, because one may have connected before it was reserved.
+            $hostname = Hostname::parse($hostname, [self::CLOUD_HOSTS]);
         } catch (InvalidHostname) {
             return null;
         }
@@ -79,14 +78,16 @@ class DomainManager
     }
 
     /**
-     * The application's own hosts, which can never be a customer's domain.
-     *
      * @return list<string>
      */
-    private function ownHosts(): array
+    private function reserved(): array
     {
         $app = parse_url((string) $this->config->get('app.url'), PHP_URL_HOST);
 
-        return is_string($app) ? ['*.laravel.cloud', $app] : ['*.laravel.cloud'];
+        return array_values(array_filter([
+            self::CLOUD_HOSTS,
+            is_string($app) ? $app : null,
+            ...$this->config->array('cloud-domains.reserved'),
+        ]));
     }
 }

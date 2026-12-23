@@ -5,7 +5,7 @@ use laravel::model::Model;
 use serde::de::DeserializeOwned;
 
 use crate::hostname;
-use crate::lifecycle::CloudDomains;
+use crate::lifecycle::{CLOUD_HOSTS, CloudDomains};
 use crate::{AddDomainError, Domain, State};
 
 /// A model that owns domains. Implement it with an empty block: `impl HasCustomDomains for Team {}`.
@@ -40,11 +40,11 @@ pub trait HasCustomDomains: Model {
 
 /// Returns the active domain for a request's host along with its owner, or `None` if there is no
 /// such domain, its owner is gone, or its owner is another kind of model. It reads only the
-/// database, and skips even that for the application's own hosts.
+/// database, and skips even that for `*.laravel.cloud`.
 pub async fn resolve<T: HasCustomDomains>(hostname: &str) -> laravel::Result<Option<(Domain, T)>> {
-    // Hostnames in the `reserved` setting still need the query, because a customer may have
-    // connected one before it was reserved.
-    let Ok(hostname) = hostname::parse(hostname, &CloudDomains::resolve().await?.own_hosts) else {
+    // The other reserved hostnames still need the query, because a customer may have connected one
+    // before it was reserved.
+    let Ok(hostname) = hostname::parse(hostname, &[CLOUD_HOSTS.to_owned()]) else {
         return Ok(None);
     };
     let Some(domain) = Domain::query()

@@ -22,6 +22,7 @@ pub enum HostnameError {
 
 /// A setting is missing. The message names only the ones that are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum NotConfigured {
     /// The API token is missing.
     #[error("set LARAVEL_CLOUD_API_TOKEN")]

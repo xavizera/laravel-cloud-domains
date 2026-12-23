@@ -60,7 +60,7 @@ The package checks domains from queued jobs. It also schedules `cloud-domains:sy
 
 If your environment scales to zero, use a managed queue. The hourly sync wakes a sleeping environment, which then stays awake for its sleep timeout. Queued jobs don't wake it, but a managed queue runs on its own compute. With your own worker in a sleeping environment, checks wait until it wakes, at the latest for the hourly sync.
 
-FIFO queues can't delay a job. If yours is one, set `CLOUD_DOMAINS_QUEUE` to the name of a standard queue.
+FIFO queues can't delay a job. If yours is one, set `CLOUD_DOMAINS_QUEUE` to the name of a standard queue. Otherwise, `Add` returns an error after it saved the domain.
 
 If your application runs as more than one process, such as a web server and a queue worker, also set `CACHE_STORE` to a [store that they share](https://laravel.com/go/docs/cache), such as `database` or `redis`. By default, Laravel Go keeps the cache in each process's own memory. A worker then can't release the locks that another process takes, so jobs can be queued twice, and checks can run several minutes late.
 

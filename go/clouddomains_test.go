@@ -246,7 +246,7 @@ func TestSecretsStayOutOfJobsAndJSON(t *testing.T) {
 	}
 }
 
-func TestTheApplicationsOwnHostsResolveToNothingWithoutAQuery(t *testing.T) {
+func TestOnlyCloudHostsResolveToNothingWithoutAQuery(t *testing.T) {
 	queries := 0
 	configured := options(func(config *clouddomains.Config) { config.Reserved = []string{"reserved.example.com"} })
 	configured.QueryListener = func(context.Context, db.ExecutedQuery) { queries++ }
@@ -257,17 +257,16 @@ func TestTheApplicationsOwnHostsResolveToNothingWithoutAQuery(t *testing.T) {
 	must(t, model.Update(client.Context(), domain, db.Values{"hostname": "reserved.example.com"}))
 
 	queries = 0
-	for _, hostname := range []string{"app.example.net", "APP.example.net.", "my-app.laravel.cloud", "localhost"} {
+	for _, hostname := range []string{"my-app.laravel.cloud", "MY-APP.laravel.cloud.", "localhost"} {
 		equal(t, hostname, resolve(t, client, hostname), nil)
 	}
 	equal(t, "queries", queries, 0)
 
 	equal(t, "reserved", resolve(t, client, "reserved.example.com").ID, domain.ID)
 
-	// Only the exact host of APP_URL is the application's own.
-	queries = 0
-	equal(t, "subdomain", resolve(t, client, "x.app.example.net"), nil)
-	equal(t, "queries", queries, 1)
+	// This one connected before it became the host of APP_URL.
+	must(t, model.Update(client.Context(), domain, db.Values{"hostname": "app.example.net"}))
+	equal(t, "app", resolve(t, client, "app.example.net").ID, domain.ID)
 }
 
 func TestTheMiddlewareFindsTheDomain(t *testing.T) {
@@ -297,7 +296,7 @@ func TestTheMiddlewareFindsTheDomain(t *testing.T) {
 	// Without its table, the query fails.
 	broken := laraveltest.New(t, options(), environment, laraveltest.Env(map[string]string{"DATABASE_URL": "sqlite::memory:"}), routes)
 	broken.Get("https://portal.example.com/").AssertStatus(500)
-	broken.Get("https://app.example.net/").AssertOK()
+	broken.Get("https://my-app.laravel.cloud/").AssertOK()
 }
 
 func TestAHandlerResolvesTheRequestHost(t *testing.T) {
@@ -517,6 +516,7 @@ func TestPruningRemovesOnlyOldSetupsThatNeverConnected(t *testing.T) {
 	client.Command("cloud-domains:prune").AssertSuccessful().AssertErrorOutputContains("Removed 1 domain.")
 	states(clouddomains.StateRemoving, clouddomains.StateNeedsAttention, clouddomains.StateNeedsAttention, clouddomains.StatePendingDNS)
 
+	client.Command("cloud-domains:prune --days=3650").AssertSuccessful().AssertErrorOutputContains("Removed 0 domains.")
 	client.Command("cloud-domains:prune --days=6").AssertSuccessful().AssertErrorOutputContains("Removed 1 domain.")
 	client.Command("cloud-domains:prune --days=1").AssertSuccessful().AssertErrorOutputContains("Removed 0 domains.")
 	states(clouddomains.StateRemoving, clouddomains.StateRemoving, clouddomains.StateNeedsAttention, clouddomains.StatePendingDNS)
@@ -556,9 +556,9 @@ func TestPruningNeedsAWholeNumberOfDays(t *testing.T) {
 	clouddomainstest.New(t, client).Fail(domain)
 	client.Travel(365 * 24 * time.Hour)
 
-	for _, days := range []string{"0", "-1"} {
+	for _, days := range []string{"0", "-1", "3651", "9223372036854775807"} {
 		client.Command("cloud-domains:prune --days=" + days).AssertFailed().
-			AssertErrorOutputContains("--days must be a whole number of at least 1.")
+			AssertErrorOutputContains("--days must be a whole number from 1 to 3650.")
 	}
 	for _, days := range []string{"1.5", "week", ""} {
 		client.Command("cloud-domains:prune --days=" + days).AssertExitCode(2)
