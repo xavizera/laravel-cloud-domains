@@ -11,7 +11,7 @@ $domain->dnsRecords(); // What your customer has to publish
 The package creates the domain on Laravel Cloud, shows your customer the DNS records that Cloud asks for, and follows the domain until it's ready. Your application then finds the right tenant for each request in its own database, without calling Laravel Cloud.
 
 > [!NOTE]
-> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud with all three packages. The [domain options](#choose-how-it-connects) haven't been tested there yet.
+> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains, and the [domain options](#choose-how-it-connects), have been tested on Laravel Cloud with all three packages.
 
 | Language | Guide |
 | --- | --- |
@@ -190,6 +190,8 @@ Event::listen(function (DomainPreVerified $event) {
 ```
 
 A pre-verified domain already resolves, so your application can serve requests as soon as the customer's DNS changes. It becomes `Active` after that. [Laravel Cloud gives up](https://cloud.laravel.com/docs/domains) if the customer takes too long, about 12 hours for the first step and 48 more for the second. The domain then needs attention.
+
+If Cloudflare proxies the hostname, Laravel Cloud confirms its ownership only after the switch. In our tests, some requests failed for up to 80 seconds until then. Domains without the proxy had no failed requests.
 
 ### Know who owns a domain
 

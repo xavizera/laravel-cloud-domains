@@ -9,7 +9,7 @@ domain.dns_records(); // What your customer has to publish, once a job has creat
 ```
 
 > [!NOTE]
-> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. The [domain options](#choose-how-it-connects) haven't been tested on Laravel Cloud yet.
+> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains, and the [domain options](#choose-how-it-connects), have been tested on Laravel Cloud.
 
 ## Requirements
 
@@ -218,6 +218,8 @@ pub async fn ask_for_the_switch(event: Event<DomainPreVerified>) -> laravel::Res
 ```
 
 A pre-verified domain already resolves, so your application can serve requests as soon as the customer's DNS changes. It becomes `State::Active` after that. [Laravel Cloud gives up](https://cloud.laravel.com/docs/domains) if the customer takes too long, about 12 hours for the first step and 48 more for the second. The domain then needs attention.
+
+If Cloudflare proxies the hostname, Laravel Cloud confirms its ownership only after the switch. In our tests, some requests failed for up to 80 seconds until then. Domains without the proxy had no failed requests.
 
 ### Follow its progress
 

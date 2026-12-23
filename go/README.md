@@ -9,7 +9,7 @@ domain.DNSRecords // What your customer has to publish, once a job has created t
 ```
 
 > [!NOTE]
-> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains has been tested on Laravel Cloud. The [domain options](#choose-options) haven't been tested there yet.
+> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. Connecting, moving and removing domains, and the [domain options](#choose-options), have been tested on Laravel Cloud.
 
 ## Requirements
 
@@ -156,6 +156,8 @@ With `ZeroDowntime`, Laravel Cloud verifies the domain while it still points to 
 2. Listen for `DomainPreVerified`. The state is now `StatePreVerified`, the domain resolves, and `DNSRecords` has the origin records too.
 3. Show the records again, and ask the customer to replace their old A or CNAME record with the origin records. Laravel Cloud [waits 48 hours](https://cloud.laravel.com/docs/domains) for that. If it gives up, the domain needs attention and stops resolving.
 4. `DomainActivated` follows once Laravel Cloud sees the switch.
+
+If Cloudflare proxies the hostname, Laravel Cloud confirms its ownership only after the switch. In our tests, some requests failed for up to 80 seconds until then. Domains without the proxy had no failed requests.
 
 ```go
 func AskToSwitch(ctx context.Context, e clouddomains.DomainPreVerified) error {
