@@ -59,7 +59,7 @@ It also exits with an error if any claim has an operator error.
 
 ## Prune command
 
-`cloud-domains:prune` removes the claims that are in `needs_attention`, were never active (`activated_at` is null) and last changed at least `--days` days ago (`updated_at` is at or before that moment), 7 by default. `--days` is a whole number of at least 1. Recheck all three conditions under the row lock before each removal, because the customer may have retried setup. Each removal then follows the normal steps under Removing. The command prints how many claims it removed, and is never scheduled by the package.
+`cloud-domains:prune` removes the claims that are in `needs_attention`, were never active (`activated_at` is null) and last changed at least `--days` days ago (`updated_at` is at or before that moment), 7 by default. `--days` is a whole number from 1 to 3650. Recheck all three conditions under the row lock before each removal, because the customer may have retried setup. Each removal then follows the normal steps under Removing. The command prints how many claims it removed, and is never scheduled by the package.
 
 ## Claiming
 
@@ -122,7 +122,7 @@ A create that timed out, or got a 5xx, may have succeeded. `create_sent_at` reco
 
 Return a domain only when a claim is `active`, its `hostname` equals the normalized request host, and its owner exists. Read only the local database.
 
-The host of `APP_URL` and every `*.laravel.cloud` host can't be claimed, so return nothing for them without a query. Hostnames that the application reserves itself still need the query, because a customer may have connected one before it was reserved.
+A `*.laravel.cloud` host can never be claimed, so return nothing for it without a query. The host of `APP_URL` and the hostnames that the application reserves itself still need the query, because a customer may have connected one before it was reserved.
 
 The middleware makes the result available to the rest of the request, including when there is none. It never blocks a request by itself.
 
@@ -154,12 +154,14 @@ Checks run from delayed jobs, so that an idle application needs no frequent sche
 | `pending_dns`, `pending_tls`, in the first 15 minutes after the attempt's create was sent | The start of the next minute |
 | `pending_dns`, `pending_tls`, after that | 5 minutes |
 | `provisioning`, `removing`, or after a failed request | 5 minutes |
-| `active` | 24 hours |
+| `active` | 23 hours and 55 minutes |
 | `needs_attention` | Only when asked |
-| After an operator error | 60 minutes |
+| After an operator error | 55 minutes |
 | `retry_limited` create | 1 minute, for 5 minutes in total |
 
 A check that got a wake runs at the start of the first minute after its interval ends. A check that got none runs at the next hourly sync.
+
+The two longest intervals end 5 minutes before a full hour. A job runs a little later than the sync that queued it, so a check due a full hour later would miss the next sync and wait for the one after it.
 
 ## Tested by each package, not by scenarios
 
@@ -172,6 +174,6 @@ A check that got a wake runs at the start of the first minute after its interval
 - The environment ID's fallback, and which missing settings an error names.
 - Each answer in the status command's table.
 - Pruning: each condition on its own, and a claim that was retried after it was selected.
-- Resolving the application's own hosts sends no query.
+- Resolving a `*.laravel.cloud` host sends no query. A domain that connected before its hostname became the host of `APP_URL`, or was reserved, still resolves.
 - The middleware, with and without a domain.
 - Wakes for the same minute are queued once, and a wake with nothing due queues nothing.

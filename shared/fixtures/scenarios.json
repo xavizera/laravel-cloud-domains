@@ -1203,6 +1203,166 @@
       ]
     },
     {
+      "name": "an operator error is checked again at the next hourly sync, even if the job ran late",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "create": [
+              401
+            ]
+          }
+        },
+        {
+          "work": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "provisioning",
+                "reason": null,
+                "operator_error": "unauthorized"
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainNeedsOperator"
+            ],
+            "requests": [
+              "create"
+            ]
+          }
+        },
+        {
+          "travel": 59
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "an active domain is checked every day at the same hour, even if the job ran late",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a"
+          }
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pending"
+            ],
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainActivated"
+            ],
+            "requests": [
+              "create",
+              "list"
+            ]
+          }
+        },
+        {
+          "travel": 1439
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "active",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [],
+            "requests": [
+              "list"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "a failed setup is created again only when asked",
       "steps": [
         {

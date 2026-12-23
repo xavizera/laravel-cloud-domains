@@ -78,7 +78,7 @@ cargo add laravel-rust --features sqs
 
 If your environment scales to zero, use a managed queue. The hourly sync wakes a sleeping environment, which then stays awake for its sleep timeout. Queued jobs don't wake it, but a managed queue runs on its own compute. With your own worker in a sleeping environment, checks wait until it wakes, at the latest for the hourly sync.
 
-FIFO queues can't delay a job. If yours is one, set `CLOUD_DOMAINS_QUEUE` to the name of a standard queue.
+FIFO queues can't delay a job. If yours is one, set `CLOUD_DOMAINS_QUEUE` to the name of a standard queue. Otherwise, `add_custom_domain` returns an error after it saved the domain.
 
 The web server, the scheduler and your queue workers are separate processes, so use a cache store that they share, such as `database` or `redis`. With the default `memory` store, they repeat each other's checks, and may ignore a call to `verify` for up to five minutes after an earlier one.
 

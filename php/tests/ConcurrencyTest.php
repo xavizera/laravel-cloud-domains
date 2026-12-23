@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\Test;
+use ReflectionMethod;
 use Throwable;
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
@@ -115,6 +116,32 @@ final class ConcurrencyTest extends TestCase
         $this->lifecycle()->poll();
 
         Event::assertDispatchedTimes(DomainNeedsOperator::class, 1);
+    }
+
+    #[Test]
+    public function the_operator_event_comes_last_and_only_after_the_commit(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        $events = [];
+        Event::listen('Xavizera\\CloudDomains\\Events\\*', function (string $event) use (&$events) {
+            $events[] = $event;
+        });
+        $update = fn () => (new ReflectionMethod(DomainLifecycle::class, 'update'))->invoke(
+            $this->lifecycle(),
+            $domain->refresh(),
+            ['operator_error' => OperatorError::Unauthorized],
+            [DomainDeactivated::class, DomainNeedsAttention::class],
+        );
+
+        DB::beginTransaction();
+        $this->assertTrue($update());
+        $this->assertSame([], $events);
+        DB::rollBack();
+
+        $this->assertSame([], $events);
+
+        $this->assertTrue($update());
+        $this->assertSame([DomainDeactivated::class, DomainNeedsAttention::class, DomainNeedsOperator::class], $events);
     }
 
     #[Test]
