@@ -13,10 +13,17 @@ import (
 // State is where a domain is in its lifecycle.
 type State string
 
-// The states of a domain. Only an active domain resolves.
+// The states of a domain. Only active and pre-verified domains resolve.
 const (
 	// StateProvisioning means that the domain is being created on Laravel Cloud.
 	StateProvisioning State = "provisioning"
+	// StatePreVerifying means that the customer has to publish the ownership
+	// and certificate records in DNSRecords. Only zero downtime domains have it.
+	StatePreVerifying State = "pre_verifying"
+	// StatePreVerified means that the domain is verified and resolves, so the
+	// customer can publish the origin records in DNSRecords. Only zero downtime
+	// domains have it.
+	StatePreVerified State = "pre_verified"
 	// StatePendingDNS means that the customer has to publish DNSRecords.
 	StatePendingDNS State = "pending_dns"
 	// StatePendingTLS means that DNS is correct and the certificate is on its way.
@@ -30,7 +37,46 @@ const (
 )
 
 var states = []State{
-	StateProvisioning, StatePendingDNS, StatePendingTLS, StateActive, StateNeedsAttention, StateRemoving,
+	StateProvisioning, StatePreVerifying, StatePreVerified, StatePendingDNS, StatePendingTLS,
+	StateActive, StateNeedsAttention, StateRemoving,
+}
+
+// Cloudflare is how a customer uses Cloudflare for a domain.
+type Cloudflare string
+
+// The ways to use Cloudflare. Leaving the option out means CloudflareNone.
+const (
+	CloudflareNone Cloudflare = "none"
+	// CloudflareDNS means that Cloudflare hosts the DNS.
+	CloudflareDNS Cloudflare = "dns"
+	// CloudflareProxy means that Cloudflare hosts the DNS and proxies the
+	// hostname.
+	CloudflareProxy Cloudflare = "proxy"
+)
+
+// WWWRedirect connects www. before a hostname too, and redirects one of the
+// two names to the other.
+type WWWRedirect string
+
+// The directions of a redirect.
+const (
+	RootToWWW WWWRedirect = "root_to_www"
+	WWWToRoot WWWRedirect = "www_to_root"
+)
+
+// Options are what an owner chooses when they add a domain. They can't change
+// afterwards: remove the domain and add it again.
+type Options struct {
+	// ZeroDowntime verifies the domain before the customer switches their DNS.
+	// Show them DNSRecords, wait for DomainPreVerified, then show them again.
+	ZeroDowntime bool
+	// Cloudflare is empty for none.
+	Cloudflare Cloudflare
+	// WWWRedirect is empty for none.
+	WWWRedirect WWWRedirect
+	// Wildcard also connects the subdomains of the hostname. No other owner can
+	// add a hostname below it.
+	Wildcard bool
 }
 
 // Reason is a problem that the customer can act on.
@@ -74,8 +120,15 @@ type Domain struct {
 	OwnerType string    `json:"owner_type"`
 	OwnerID   string    `json:"owner_id"`
 	Hostname  string    `json:"hostname"`
-	State     State     `json:"state"`
-	Reason    *Reason   `json:"reason"`
+
+	// These are the domain's Options. WWWRedirect is nil for none.
+	ZeroDowntime bool         `json:"zero_downtime"`
+	Cloudflare   Cloudflare   `json:"cloudflare"`
+	WWWRedirect  *WWWRedirect `json:"www_redirect"`
+	Wildcard     bool         `json:"wildcard"`
+
+	State  State   `json:"state"`
+	Reason *Reason `json:"reason"`
 
 	OperatorError   *OperatorError `json:"-"`
 	EnvironmentID   string         `json:"-"`
@@ -84,13 +137,15 @@ type Domain struct {
 	CreateSentAt    *time.Time     `json:"-"`
 	CreateRefusedAt *time.Time     `json:"-"`
 
-	// The statuses are the ones Laravel Cloud returned.
+	// The statuses are the ones Laravel Cloud returned. For a domain with
+	// several names, each is the first one that isn't verified.
 	HostnameStatus *string `json:"hostname_status"`
 	SSLStatus      *string `json:"ssl_status"`
 	OriginStatus   *string `json:"origin_status"`
 
 	// DNSRecords are the records that Laravel Cloud asks the customer to
-	// publish. It's empty until Laravel Cloud has created the domain.
+	// publish. It's empty until Laravel Cloud has created the domain, and has
+	// no origin records while the domain is pre-verifying.
 	DNSRecords DNSRecords `json:"dns_records"`
 
 	ActivatedAt *time.Time `json:"activated_at"`
@@ -105,12 +160,41 @@ type Domain struct {
 // TableName returns the name of the domains table.
 func (Domain) TableName() string { return "cloud_domains" }
 
-// IsActive reports whether the domain may serve its owner.
+// IsActive reports whether the domain is ready to serve its owner. A
+// pre-verified domain resolves too, but isn't active yet.
 func (d *Domain) IsActive() bool { return d.State == StateActive }
 
 func (d *Domain) notReady() bool { return d.Reason != nil && *d.Reason == ReasonNotReady }
 
-func (d *Domain) pending() bool { return d.State == StatePendingDNS || d.State == StatePendingTLS }
+func (d *Domain) preVerification() bool {
+	return d.State == StatePreVerifying || d.State == StatePreVerified
+}
+
+func (d *Domain) pending() bool {
+	return d.State == StatePendingDNS || d.State == StatePendingTLS || d.preVerification()
+}
+
+// www returns the second name of a domain with a redirect, or an empty string.
+func (d *Domain) www() string {
+	if d.WWWRedirect == nil {
+		return ""
+	}
+
+	return "www." + d.Hostname
+}
+
+// overlaps reports whether two domains can't exist together. An owner may add a
+// hostname below their own wildcard.
+func (d *Domain) overlaps(other *Domain) bool {
+	if d.www() == other.Hostname || other.www() == d.Hostname {
+		return true
+	}
+	if d.OwnerType == other.OwnerType && d.OwnerID == other.OwnerID {
+		return false
+	}
+
+	return d.Wildcard && isBelow(other.Hostname, d.Hostname) || other.Wildcard && isBelow(d.Hostname, other.Hostname)
+}
 
 // DNSRecord is a record that the customer has to publish.
 type DNSRecord struct {

@@ -142,6 +142,14 @@ func add(t testing.TB, client *laraveltest.Client, team *Team, hostname string) 
 	return domain
 }
 
+func addWith(t testing.TB, client *laraveltest.Client, team *Team, hostname string, options clouddomains.Options) *clouddomains.Domain {
+	t.Helper()
+	domain, err := clouddomains.AddWith(client.Context(), team, hostname, options)
+	must(t, err)
+
+	return domain
+}
+
 func resolve(t testing.TB, client *laraveltest.Client, hostname string) *clouddomains.Domain {
 	t.Helper()
 	domain, err := clouddomains.Resolve(client.Context(), hostname)
@@ -170,6 +178,33 @@ func deref[T any](p *T) T {
 	}
 
 	return *p
+}
+
+// domainOptions are a domain's options in the fixtures.
+type domainOptions struct {
+	ZeroDowntime bool                     `json:"zero_downtime"`
+	Cloudflare   clouddomains.Cloudflare  `json:"cloudflare"`
+	WWWRedirect  clouddomains.WWWRedirect `json:"www_redirect"`
+	Wildcard     bool                     `json:"wildcard"`
+}
+
+func (o domainOptions) options() clouddomains.Options { return clouddomains.Options(o) }
+
+// expectCode checks an error against its code in the fixtures.
+func expectCode(t testing.TB, what string, err error, code string) {
+	t.Helper()
+	want, known := map[string]error{
+		"":                     nil,
+		"hostname_unavailable": clouddomains.ErrHostnameUnavailable,
+		"invalid_hostname":     clouddomains.ErrInvalidHostname,
+		"reserved_hostname":    clouddomains.ErrReservedHostname,
+	}[code]
+	if !known {
+		t.Fatalf("unknown error code %q", code)
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("%s: got error %v, want %q", what, err, code)
+	}
 }
 
 // fixture reads a file from the monorepo. The module doesn't include it.

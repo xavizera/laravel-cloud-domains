@@ -40,13 +40,23 @@ type createRequest struct {
 }
 
 // Create implements [API].
-func (c *Client) Create(ctx context.Context, environment, hostname, idempotencyKey string) Result {
-	client := c.http.Header("Idempotency-Key", idempotencyKey).JSON(createRequest{
-		Name:               hostname,
+func (c *Client) Create(ctx context.Context, environment string, domain NewDomain, idempotencyKey string) Result {
+	body := createRequest{
+		Name:               domain.Hostname,
+		WWWRedirect:        domain.WWWRedirect,
+		WildcardEnabled:    domain.Wildcard,
 		AllowDowntime:      true,
-		CloudflareStrategy: "none",
+		CloudflareStrategy: domain.Cloudflare,
 		VerificationMethod: "real_time",
-	})
+	}
+	if domain.ZeroDowntime {
+		body.AllowDowntime = false
+		body.VerificationMethod = "pre_verification"
+	}
+	if domain.Cloudflare == "proxy" {
+		body.CloudflareStrategy = "dns_proxy"
+	}
+	client := c.http.Header("Idempotency-Key", idempotencyKey).JSON(body)
 
 	return one(send(ctx, client, "create", http.MethodPost, environmentPath(environment)))
 }

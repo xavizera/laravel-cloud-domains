@@ -1,6 +1,7 @@
 package clouddomains
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -49,4 +50,52 @@ func normalizeHostname(hostname string) (string, bool) {
 	}
 
 	return hostname, true
+}
+
+// checkOptions reports why a hostname can't have the options.
+func checkOptions(hostname string, options Options, reserved []string) error {
+	switch options.Cloudflare {
+	case "", CloudflareNone, CloudflareDNS, CloudflareProxy:
+	default:
+		return fmt.Errorf("clouddomains: unknown Cloudflare option %q", options.Cloudflare)
+	}
+
+	switch options.WWWRedirect {
+	case "":
+	case RootToWWW, WWWToRoot:
+		if strings.HasPrefix(hostname, "www.") {
+			return ErrInvalidHostname
+		}
+		if _, err := parseHostname("www."+hostname, reserved); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("clouddomains: unknown WWWRedirect option %q", options.WWWRedirect)
+	}
+
+	if options.Wildcard {
+		for _, pattern := range reserved {
+			// This matches *.example.com below example.com too.
+			if isBelow(strings.ToLower(strings.TrimSpace(pattern)), hostname) {
+				return ErrReservedHostname
+			}
+		}
+	}
+
+	return nil
+}
+
+func isBelow(hostname, parent string) bool { return strings.HasSuffix(hostname, "."+parent) }
+
+// parentsOf lists the hostnames above a hostname, from the nearest to the last
+// two labels.
+func parentsOf(hostname string) []string {
+	var parents []string
+	for {
+		_, hostname, _ = strings.Cut(hostname, ".")
+		if !strings.Contains(hostname, ".") {
+			return parents
+		}
+		parents = append(parents, hostname)
+	}
 }

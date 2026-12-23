@@ -77,7 +77,7 @@ func TestTheCreateRequestMatchesTheSpecification(t *testing.T) {
 	client, fake := newApp(t)
 	fake.Respond("*", httpclienttest.JSON(fixture[any](t, "cloud/domain-pending.json")))
 
-	result := cloud.NewClient("secret").Create(client.Context(), "env-1", "portal.example.com", "claim-1")
+	result := cloud.NewClient("secret").Create(client.Context(), "env-1", cloud.NewDomain{Hostname: "portal.example.com", Cloudflare: "none"}, "claim-1")
 	if result.Domain() == nil {
 		t.Fatalf("got %+v", result)
 	}
@@ -115,7 +115,7 @@ func TestAnUnreadableResponseIsTriedAgain(t *testing.T) {
 			if got := api.List(client.Context(), "env-1").Action; got != cloud.Retry {
 				t.Errorf("list: got %s", got)
 			}
-			if got := api.Create(client.Context(), "env-1", "portal.example.com", "key").Action; got != cloud.Retry {
+			if got := api.Create(client.Context(), "env-1", cloud.NewDomain{Hostname: "portal.example.com"}, "key").Action; got != cloud.Retry {
 				t.Errorf("create: got %s", got)
 			}
 		})
@@ -134,7 +134,7 @@ func TestResponsesBecomeActions(t *testing.T) {
 	api := cloud.NewClient("secret")
 
 	for _, want := range []cloud.Action{cloud.RetryLimited, cloud.Find, cloud.Retry, cloud.Operator, cloud.Retry} {
-		result := api.Create(client.Context(), "env-1", "portal.example.com", "key")
+		result := api.Create(client.Context(), "env-1", cloud.NewDomain{Hostname: "portal.example.com"}, "key")
 		if result.Action != want {
 			t.Errorf("got %+v, want %s", result, want)
 		}

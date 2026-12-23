@@ -16,6 +16,7 @@ type (
 var (
 	ParseHostname = parseHostname
 	StateFor      = stateFor
+	Combine       = combine
 )
 
 func SetEnvironment(ctx context.Context, id string) { From(ctx).config.Environment = id }

@@ -8,9 +8,9 @@ import (
 
 type customDomainKey struct{}
 
-// ResolveCustomDomain is middleware that finds the active domain for the
-// request's host. Read it with [CustomDomain]. It never blocks a request by
-// itself, unless the database fails.
+// ResolveCustomDomain is middleware that finds the domain for the request's
+// host, as [Resolve] does. Read it with [CustomDomain]. It never blocks a
+// request by itself, unless the database fails.
 type ResolveCustomDomain struct{}
 
 // Handle implements [web.Middleware].

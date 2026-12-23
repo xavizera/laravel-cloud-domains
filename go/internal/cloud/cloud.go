@@ -13,7 +13,7 @@ import (
 
 // API is the part of the Laravel Cloud API that the package uses.
 type API interface {
-	Create(ctx context.Context, environment, hostname, idempotencyKey string) Result
+	Create(ctx context.Context, environment string, domain NewDomain, idempotencyKey string) Result
 	// List returns every domain in the environment, including those that the
 	// package didn't create.
 	List(ctx context.Context, environment string) Result
@@ -73,9 +73,27 @@ func (r Result) find(match func(Domain) bool) *Domain {
 	return nil
 }
 
+// NewDomain is a domain to create, with its options as clouddomains stores them.
+type NewDomain struct {
+	Hostname     string
+	ZeroDowntime bool
+	Cloudflare   string
+	// WWWRedirect is nil for none.
+	WWWRedirect *string
+	Wildcard    bool
+}
+
 // Domain is a domain as Laravel Cloud describes it.
 type Domain struct {
-	ID, Name string
+	ID, Name, Stage string
+	// Host is the hostname itself.
+	Host
+	// WWW and Wildcard are empty when the response had none, as in lists.
+	WWW, Wildcard Host
+}
+
+// Host is what Laravel Cloud says about one of the names of a domain.
+type Host struct {
 	// The statuses are nil when the response had none.
 	HostnameStatus, SSLStatus, OriginStatus *string
 	// Records is nil when the response had no records, as in lists.
@@ -96,18 +114,28 @@ func ParseDomain(resource any) (Domain, bool) {
 		return Domain{}, false
 	}
 
-	domain := Domain{
-		ID:             id,
-		Name:           text(attributes["name"]),
-		HostnameStatus: optional(attributes["hostname_status"]),
-		SSLStatus:      optional(attributes["ssl_status"]),
-		OriginStatus:   optional(attributes["origin_status"]),
+	return Domain{
+		ID:       id,
+		Name:     text(attributes["name"]),
+		Stage:    text(attributes["stage"]),
+		Host:     parseHost(attributes),
+		WWW:      parseHost(attributes["www"]),
+		Wildcard: parseHost(attributes["wildcard"]),
+	}, true
+}
+
+func parseHost(value any) Host {
+	object, _ := value.(map[string]any)
+	host := Host{
+		HostnameStatus: optional(object["hostname_status"]),
+		SSLStatus:      optional(object["ssl_status"]),
+		OriginStatus:   optional(object["origin_status"]),
 	}
-	if records, ok := attributes["dns_records"].(map[string]any); ok {
-		domain.Records = ParseRecords(records)
+	if records, ok := object["dns_records"].(map[string]any); ok {
+		host.Records = ParseRecords(records)
 	}
 
-	return domain, true
+	return host
 }
 
 // ParseRecords lists the records to show to the customer, in a stable order.

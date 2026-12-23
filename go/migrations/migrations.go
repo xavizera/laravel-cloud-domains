@@ -11,6 +11,7 @@ import (
 // All lists the package's migrations, which clouddomains registers itself.
 var All = []db.Migration{
 	{Name: "2026_01_01_000000_create_cloud_domains_table", Run: createCloudDomainsTable},
+	{Name: "2026_12_24_000000_add_options_to_cloud_domains_table", Run: addOptionsToCloudDomainsTable},
 }
 
 func createCloudDomainsTable(ctx context.Context) error {
@@ -37,5 +38,22 @@ func createCloudDomainsTable(ctx context.Context) error {
 		table.TimestampTZ("next_check_at").Nullable().Index()
 		table.TimestampsTZ()
 		table.Index("owner_type", "owner_id")
+	})
+}
+
+// The defaults describe the domains that exist, and let the previous version
+// of the package add domains until your deployment is done.
+func addOptionsToCloudDomainsTable(ctx context.Context) error {
+	if err := schema.Alter(ctx, "cloud_domains", func(table *schema.Blueprint) {
+		table.Boolean("zero_downtime").Default(false)
+		table.String("cloudflare").Default("none")
+		table.String("www_redirect").Nullable()
+		table.Boolean("wildcard").Default(false)
+	}); err != nil {
+		return err
+	}
+
+	return schema.Create(ctx, "cloud_domain_locks", func(table *schema.Blueprint) {
+		table.String("name").Length(253).Primary()
 	})
 }
