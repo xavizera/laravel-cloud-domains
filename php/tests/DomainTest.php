@@ -665,6 +665,19 @@ final class DomainTest extends TestCase
     }
 
     #[Test]
+    public function asking_for_a_check_queues_a_wake(): void
+    {
+        $this->travelTo('2026-01-01 00:00:20');
+        $domain = CloudDomains::fake()->activate($this->team()->addCustomDomain('portal.example.com'));
+        DB::table('jobs')->delete();
+        $this->travelTo('2026-01-01 01:00:20');
+
+        $domain->verify();
+
+        $this->assertSame(['01:01:01'], $this->wakes());
+    }
+
+    #[Test]
     public function a_connection_that_ignores_delays_does_not_loop(): void
     {
         config(['queue.default' => 'sync']);
