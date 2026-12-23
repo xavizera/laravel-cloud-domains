@@ -15,6 +15,10 @@ type (
 	// active domain is no longer fully verified. Domain.Reason tells which.
 	DomainNeedsAttention struct{ Domain Domain }
 
+	// DomainNeedsOperator means that a domain can't continue until you fix the
+	// problem in Domain.OperatorError. Never show it to customers.
+	DomainNeedsOperator struct{ Domain Domain }
+
 	// DomainRemoved means that a domain was removed and its hostname is free
 	// again. Its row no longer exists.
 	DomainRemoved struct {

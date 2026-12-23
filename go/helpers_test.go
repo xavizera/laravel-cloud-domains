@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	laravel "go.laravel.com"
@@ -97,6 +98,32 @@ func work(t testing.TB, client *laraveltest.Client) {
 	client.Command("queue:work --stop-when-empty").AssertSuccessful()
 	client.AssertDatabaseEmpty("failed_jobs")
 	client.AssertNothingReported()
+}
+
+// wakes lists the times at which the queued wakes run.
+func wakes(t testing.TB, client *laraveltest.Client) string {
+	t.Helper()
+	times, err := db.Table("jobs").
+		Where("payload", "like", "%cloud-domains.wake%").
+		OrderBy("available_at").
+		Pluck[time.Time](client.Context(), "available_at")
+	must(t, err)
+
+	shown := make([]string, len(times))
+	for i, at := range times {
+		shown[i] = at.UTC().Format(time.TimeOnly)
+	}
+
+	return strings.Join(shown, " ")
+}
+
+// at returns a time on the day that the tests travel to.
+func at(t testing.TB, clock string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.DateTime, "2026-01-01 "+clock)
+	must(t, err)
+
+	return parsed
 }
 
 func newTeam(t testing.TB, client *laraveltest.Client) *Team {

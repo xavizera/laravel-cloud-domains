@@ -42,16 +42,27 @@ func (*Team) OwnsDomains() {}
 
 Then run `migrate`, which creates the `cloud_domains` table.
 
-[Create an API token](../README.md#connect-laravel-cloud) and set it along with the ID of the environment that serves your customers:
+### Connect Laravel Cloud
+
+[Create an API token](../README.md#connect-laravel-cloud) and add it to your environment:
 
 ```ini
 LARAVEL_CLOUD_API_TOKEN=""
-LARAVEL_CLOUD_ENVIRONMENT_ID=
 ```
 
-If the scheduler and the queue worker run as separate processes, or on several servers, also set `CACHE_STORE` to a [store that they share](https://laravel.com/go/docs/cache), such as `database` or `redis`. By default, Laravel Go keeps the cache in each process's own memory. A worker then can't release the locks that the scheduler takes, so checks can run up to 5 minutes late.
+On Laravel Cloud, the package finds the ID of the environment by itself. Set `LARAVEL_CLOUD_ENVIRONMENT_ID` only to use another environment, or if `cloud-domains:status` says that the ID is missing.
 
-The `cloud-domains:status` command shows the problems that you need to fix, such as an expired token, and exits with an error so that you can monitor it.
+Check the connection by running your application's `cloud-domains:status` command. It lists the environment's domains once, which tests the token and the environment ID. It can't test the permission to create, edit or delete domains. It also shows how many domains are in each state, and the problems that you need to fix. It exits with an error if there are any, so that you can monitor it.
+
+### Run the scheduler and a queue
+
+The package checks domains from queued jobs. It also schedules `cloud-domains:sync` every hour, for checks that are more than 15 minutes away and for jobs that were lost. You don't have to schedule it yourself, but the scheduler has to run.
+
+If your environment scales to zero, use a managed queue. The hourly sync wakes a sleeping environment, which then stays awake for its sleep timeout. Queued jobs don't wake it, but a managed queue runs on its own compute. With your own worker in a sleeping environment, checks wait until it wakes, at the latest for the hourly sync.
+
+FIFO queues can't delay a job. If yours is one, set `CLOUD_DOMAINS_QUEUE` to the name of a standard queue.
+
+If your application runs as more than one process, such as a web server and a queue worker, also set `CACHE_STORE` to a [store that they share](https://laravel.com/go/docs/cache), such as `database` or `redis`. By default, Laravel Go keeps the cache in each process's own memory. A worker then can't release the locks that another process takes, so jobs can be queued twice, and checks can run several minutes late.
 
 ## Usage
 
@@ -79,6 +90,14 @@ The package doesn't know who may manage a team's domains, so authorize the user 
 > Laravel Cloud checks that a domain points to your application, but it can't tell which of your tenants owns it. If you don't trust every tenant, verify who owns a domain yourself before you call `Add`.
 
 The first team to add a domain holds it until they remove it. [Read what can go wrong](../README.md#know-who-owns-a-domain) if you don't check.
+
+Failed setups keep the hostname until someone removes them. The `cloud-domains:prune` command removes the domains that need attention, never connected, and haven't changed for 7 days. Use `--days=30` to choose another number.
+
+The package never runs it by itself. To run it every day, add it to your schedule in `commands/schedule.go`:
+
+```go
+s.Command("cloud-domains:prune").Daily()
+```
 
 ### Show the DNS records
 
@@ -111,6 +130,23 @@ err := clouddomains.Verify(ctx, domain)
 
 Listen for `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved` to follow changes.
 
+### Know when you have to act
+
+`DomainNeedsOperator` is dispatched when a domain can't continue until you fix something, such as an expired token. Use it to alert yourself, and never show it to customers:
+
+```go
+func AlertOperator(ctx context.Context, e clouddomains.DomainNeedsOperator) error {
+	slog.ErrorContext(ctx, "A custom domain needs you.",
+		"hostname", e.Domain.Hostname,
+		"problem", *e.Domain.OperatorError,
+	)
+
+	return nil
+}
+```
+
+Register it with `laravel.Listen(AlertOperator)`. There is one event for each affected domain, so an expired token can cause many. The same problem isn't reported again until it's solved or another one replaces it. `cloud-domains:status` explains each problem.
+
 ### List a team's domains
 
 ```go
@@ -131,6 +167,23 @@ if domain == nil {
 }
 
 team, ok := domain.Owner.(*models.Team)
+```
+
+Or use the middleware, which never blocks a request by itself. `CustomDomain` returns the domain that it found, or `nil`:
+
+```go
+route.Get("/", home.Show).Middleware(clouddomains.ResolveCustomDomain{})
+```
+
+```go
+func Show(r *web.Request) *web.Response {
+	domain := clouddomains.CustomDomain(r)
+	if domain == nil {
+		return web.Abort(http.StatusNotFound)
+	}
+
+	// ...
+}
 ```
 
 Only active domains with an existing owner resolve. On Laravel Cloud, Laravel Go accepts requests for your customers' domains by itself, unless you gave `TrustHosts` a list of your own.
