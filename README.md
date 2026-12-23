@@ -292,6 +292,8 @@ The domain stops resolving at once, and a job deletes it from Laravel Cloud. Rem
 $team->customDomains->each->remove();
 ```
 
+Don't make a customer's domain the primary domain of your environment. Laravel Cloud [refuses to remove a primary domain](https://cloud.laravel.com/docs/domains#managing-domains) until you unset it, so the package couldn't finish removing it.
+
 ## Configuration
 
 ```bash

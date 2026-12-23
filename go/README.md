@@ -270,6 +270,8 @@ err := clouddomains.Remove(ctx, domain)
 
 The domain stops resolving at once, and a job deletes it from Laravel Cloud. Remove a team's domains before you delete the team. Otherwise they stop resolving, but stay on Laravel Cloud.
 
+Don't make a customer's domain the primary domain of your environment. Laravel Cloud [refuses to remove a primary domain](https://cloud.laravel.com/docs/domains#managing-domains) until you unset it, so the package couldn't finish removing it.
+
 ## Configuration
 
 Change settings in code when you install the package:
