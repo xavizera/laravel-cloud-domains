@@ -5,6 +5,7 @@ namespace Xavizera\CloudDomains\Console;
 use Illuminate\Console\Command;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Xavizera\CloudDomains\DomainLifecycle;
+use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 
 #[AsCommand(name: 'cloud-domains:sync')]
 final class SyncCommand extends Command
@@ -15,13 +16,13 @@ final class SyncCommand extends Command
 
     public function handle(DomainLifecycle $lifecycle): int
     {
-        if (blank(config('cloud-domains.token')) || blank(config('cloud-domains.environment'))) {
-            $this->components->error('Set LARAVEL_CLOUD_API_TOKEN and LARAVEL_CLOUD_ENVIRONMENT_ID.');
+        try {
+            $lifecycle->dispatchDue();
+        } catch (MissingConfiguration $e) {
+            $this->components->error($e->getMessage());
 
             return self::FAILURE;
         }
-
-        $lifecycle->dispatchDue();
 
         return self::SUCCESS;
     }

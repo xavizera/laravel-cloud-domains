@@ -17,11 +17,13 @@ use Xavizera\CloudDomains\Enums\OperatorError;
 use Xavizera\CloudDomains\Events\DomainActivated;
 use Xavizera\CloudDomains\Events\DomainDeactivated;
 use Xavizera\CloudDomains\Events\DomainNeedsAttention;
+use Xavizera\CloudDomains\Events\DomainNeedsOperator;
 use Xavizera\CloudDomains\Events\DomainRemoved;
 use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 use Xavizera\CloudDomains\Jobs\PollDomains;
 use Xavizera\CloudDomains\Jobs\ProcessDomain;
 use Xavizera\CloudDomains\Jobs\RefreshDomain;
+use Xavizera\CloudDomains\Jobs\WakeDomains;
 
 /**
  * Moves domains through their lifecycle.
@@ -54,18 +56,25 @@ class DomainLifecycle
     ) {}
 
     /**
-     * Queue the checks that are due.
+     * Queue the checks that are due, and tell whether there were any.
      */
-    public function dispatchDue(): void
+    public function dispatchDue(): bool
     {
-        $this->due(DomainState::processed())
-            ->select('id')
-            ->lazyById(500, 'id')
-            ->each(fn (Domain $domain) => ProcessDomain::dispatch($domain->id));
+        MissingConfiguration::check($this->config);
+
+        $any = false;
+
+        foreach ($this->due(DomainState::processed())->select('id')->lazyById(500, 'id') as $domain) {
+            ProcessDomain::dispatch($domain->id);
+            $any = true;
+        }
 
         if ($this->due(DomainState::polled())->exists()) {
             PollDomains::dispatch();
+            $any = true;
         }
+
+        return $any;
     }
 
     public function requestCheck(Domain $domain): void
@@ -118,11 +127,41 @@ class DomainLifecycle
     }
 
     /**
+     * Remove the domains that never connected and haven't changed for a number of days. Returns how many.
+     */
+    public function prune(int $days): int
+    {
+        $eligible = Domain::query()
+            ->where('state', DomainState::NeedsAttention)
+            ->whereNull('activated_at')
+            ->where('updated_at', '<=', now()->subDays($days));
+
+        $removed = 0;
+
+        foreach ((clone $eligible)->select('id')->lazyById(500, 'id') as $candidate) {
+            $removed += $candidate->getConnection()->transaction(function () use ($eligible, $candidate) {
+                // The customer may have started the setup again since the domain was selected.
+                $domain = (clone $eligible)->lockForUpdate()->find($candidate->id);
+
+                if ($domain === null) {
+                    return 0;
+                }
+
+                $this->requestRemoval($domain);
+
+                return 1;
+            }, attempts: 3);
+        }
+
+        return $removed;
+    }
+
+    /**
      * Take the next step of a domain that is waiting for this package.
      */
     public function process(Domain $domain): void
     {
-        $this->ensureConfigured();
+        MissingConfiguration::check($this->config);
 
         match ($domain->state) {
             DomainState::Provisioning => $this->provision($domain),
@@ -136,7 +175,7 @@ class DomainLifecycle
      */
     public function refresh(Domain $domain): void
     {
-        $this->ensureConfigured();
+        MissingConfiguration::check($this->config);
 
         if ($domain->cloud_id === null
             || ! in_array($domain->state, [DomainState::PendingDns, DomainState::PendingTls], true)
@@ -158,7 +197,7 @@ class DomainLifecycle
      */
     public function poll(): void
     {
-        $this->ensureConfigured();
+        MissingConfiguration::check($this->config);
 
         $domains = $this->due(DomainState::polled())
             ->whereNotNull('cloud_id')
@@ -475,13 +514,13 @@ class DomainLifecycle
     }
 
     /**
-     * Check a new setup at every sync, because most customers publish their records right away.
+     * Check a new setup every minute, because most customers publish their records right away.
      */
     private function nextPendingCheck(Domain $domain): Carbon
     {
         $new = $domain->create_sent_at?->copy()->addSeconds(self::FAST_WINDOW)->isFuture() ?? false;
 
-        // The sync runs at the start of a minute, so a full minute from now would miss the next one.
+        // Wakes run at the start of a minute, so a full minute from now would miss the next one.
         return $new ? Carbon::now()->addMinute()->startOfMinute() : $this->after(self::PENDING_INTERVAL);
     }
 
@@ -502,17 +541,6 @@ class DomainLifecycle
             'operator_error' => $result->error,
             'next_check_at' => $this->after(self::OPERATOR_INTERVAL),
         ]);
-    }
-
-    private function ensureConfigured(): void
-    {
-        if (blank($this->config->get('cloud-domains.environment'))) {
-            throw MissingConfiguration::environment();
-        }
-
-        if (blank($this->config->get('cloud-domains.token'))) {
-            throw MissingConfiguration::token();
-        }
     }
 
     private function environmentChanged(Domain $domain): bool
@@ -558,18 +586,25 @@ class DomainLifecycle
     {
         return $this->locked($domain, function (Domain $current) use ($domain, $changes, $events) {
             $wasNotReady = $current->reason === DomainReason::NotReady;
+            $operatorError = $current->operator_error;
 
             $current->fill($changes)->save();
 
             $domain->setRawAttributes($current->getAttributes(), true);
 
             // This loss of readiness was already reported.
-            if ($wasNotReady && $current->reason === DomainReason::NotReady) {
-                return;
+            $events = $wasNotReady && $current->reason === DomainReason::NotReady ? [] : (array) $events;
+
+            if ($current->operator_error !== null && $current->operator_error !== $operatorError) {
+                $events[] = DomainNeedsOperator::class;
             }
 
-            foreach ((array) $events as $event) {
+            foreach ($events as $event) {
                 $this->events->dispatch(new $event($current));
+            }
+
+            if (isset($changes['next_check_at'])) {
+                WakeDomains::arm($changes['next_check_at']);
             }
         });
     }

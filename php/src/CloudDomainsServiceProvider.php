@@ -7,6 +7,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Support\ServiceProvider;
 use Xavizera\CloudDomains\Cloud\CloudClient;
+use Xavizera\CloudDomains\Console\PruneCommand;
 use Xavizera\CloudDomains\Console\StatusCommand;
 use Xavizera\CloudDomains\Console\SyncCommand;
 
@@ -36,10 +37,10 @@ final class CloudDomainsServiceProvider extends ServiceProvider
             __DIR__.'/../database/migrations' => database_path('migrations'),
         ], 'cloud-domains-migrations');
 
-        $this->commands([SyncCommand::class, StatusCommand::class]);
+        $this->commands([SyncCommand::class, StatusCommand::class, PruneCommand::class]);
 
         $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-            $schedule->command(SyncCommand::class)->everyMinute()->withoutOverlapping(5);
+            $schedule->command(SyncCommand::class)->hourly()->withoutOverlapping(5);
         });
     }
 }

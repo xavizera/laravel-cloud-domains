@@ -11,11 +11,16 @@ return [
     | Limit the token to this environment, and give it only the permissions
     | environment.view and environment_domain.create, .edit and .delete.
     |
+    | On Laravel Cloud, the environment's ID is found by itself. Set
+    | LARAVEL_CLOUD_ENVIRONMENT_ID only to use another environment.
+    |
     */
 
     'token' => env('LARAVEL_CLOUD_API_TOKEN'),
 
-    'environment' => env('LARAVEL_CLOUD_ENVIRONMENT_ID'),
+    'environment' => filled(env('LARAVEL_CLOUD_ENVIRONMENT_ID'))
+        ? env('LARAVEL_CLOUD_ENVIRONMENT_ID')
+        : env('LARAVEL_CLOUD_ENV_UUID'),
 
     /*
     |--------------------------------------------------------------------------

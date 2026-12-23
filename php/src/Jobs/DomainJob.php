@@ -12,7 +12,7 @@ use Illuminate\Queue\Middleware\WithoutOverlapping;
 
 /**
  * Locks only avoid repeated work here. DomainLifecycle keeps concurrent jobs correct without them,
- * and the next sync picks up any job that is lost.
+ * and the next wake or sync picks up any job that is lost.
  *
  * @internal
  */
