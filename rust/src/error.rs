@@ -14,7 +14,7 @@ pub enum HostnameError {
     #[error("This domain name is reserved.")]
     #[status(422)]
     Reserved,
-    /// Another owner has it, or its removal hasn't finished.
+    /// Another owner has it or a name that overlaps with it, or its removal hasn't finished.
     #[error("This domain name is not available.")]
     #[status(422)]
     Unavailable,

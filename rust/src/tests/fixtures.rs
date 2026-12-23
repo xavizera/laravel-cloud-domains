@@ -1,11 +1,11 @@
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::fixture;
-use crate::cloud::{Action, Operation, action_for, parse_records};
-use crate::hostname::parse;
+use crate::cloud::{Action, CloudDomain, Operation, action_for, parse_records};
+use crate::hostname::{parse, parse_with};
 use crate::lifecycle::state_for;
-use crate::{DnsRecord, HostnameError, Reason, State};
+use crate::{DnsRecord, DomainOptions, HostnameError, Reason, State, WwwRedirect};
 
 #[derive(Deserialize)]
 struct Cases<T> {
@@ -40,6 +40,113 @@ fn hostnames() {
 
         assert_eq!(parse(&case.input, &file.reserved), expected, "{:?}", case.input);
     }
+}
+
+#[test]
+fn options_that_cover_a_reserved_or_invalid_hostname() {
+    #[derive(Deserialize)]
+    struct File {
+        refused: Refused,
+    }
+    #[derive(Deserialize)]
+    struct Refused {
+        reserved: Vec<String>,
+        cases: Vec<Case>,
+    }
+    #[derive(Debug, Deserialize)]
+    struct Case {
+        hostname: String,
+        options: DomainOptions,
+        error: Option<String>,
+    }
+    let Some(file) = fixture::<File>("options.json") else {
+        return;
+    };
+
+    assert!(!file.refused.cases.is_empty());
+    for case in file.refused.cases {
+        let expected = match case.error.as_deref() {
+            None => Ok(case.hostname.clone()),
+            Some("invalid_hostname") => Err(HostnameError::Invalid),
+            Some("reserved_hostname") => Err(HostnameError::Reserved),
+            Some(code) => panic!("unknown error code {code}"),
+        };
+
+        assert_eq!(
+            parse_with(&case.hostname, case.options, &file.refused.reserved),
+            expected,
+            "{case:?}"
+        );
+    }
+}
+
+/// Reads a domain whose names have these hostname statuses.
+fn covering(root: &str, www: Option<&str>, wildcard: Option<&str>) -> CloudDomain {
+    let name = |status: &str, name: &str| {
+        json!({
+            "hostname_status": status,
+            "ssl_status": "verified",
+            "origin_status": "verified",
+            "dns_records": {
+                "dcv": { "type": "CNAME", "name": "_acme-challenge.example.com", "value": "dcv.example.net" },
+                "origin": { "type": "A", "name": name, "value": "203.0.113.10" },
+            },
+        })
+    };
+    let mut attributes = name(root, "example.com");
+    attributes["www"] = www.map_or(Value::Null, |status| name(status, "www.example.com"));
+    attributes["wildcard"] = wildcard.map_or(Value::Null, |status| name(status, "*.example.com"));
+
+    CloudDomain::parse(&json!({ "id": "domain-1", "attributes": attributes })).expect("a domain")
+}
+
+#[test]
+fn every_requested_name_counts_toward_a_status() {
+    let every_name = DomainOptions {
+        www_redirect: Some(WwwRedirect::RootToWww),
+        wildcard: true,
+        ..Default::default()
+    };
+
+    for (root, www, wildcard, expected) in [
+        ("verified", Some("verified"), Some("verified"), Some("verified")),
+        ("verified", Some("pending"), Some("failed"), Some("failed")),
+        ("pending", Some("disabled"), Some("verified"), Some("disabled")),
+        ("verified", Some("new"), Some("pending"), Some("new")),
+        ("verified", Some("verified"), None, None),
+        ("verified", None, Some("failed"), Some("failed")),
+    ] {
+        let domain = covering(root, www, wildcard);
+        let [hostname, ssl, _] = domain.statuses(every_name);
+
+        assert_eq!(hostname.as_deref(), expected, "{root}, {www:?}, {wildcard:?}");
+        let all_returned = www.is_some() && wildcard.is_some();
+        assert_eq!(ssl.as_deref(), all_returned.then_some("verified"));
+        // Without the options, the other names don't matter.
+        assert_eq!(domain.statuses(DomainOptions::default())[0].as_deref(), Some(root));
+    }
+}
+
+#[test]
+fn a_record_that_several_names_share_is_listed_once() {
+    let domain = covering("verified", Some("verified"), Some("verified"));
+    let options = DomainOptions {
+        www_redirect: Some(WwwRedirect::RootToWww),
+        wildcard: true,
+        ..Default::default()
+    };
+
+    let records = domain.records(options).expect("the records");
+
+    assert_eq!(
+        records.iter().map(|record| record.name.as_str()).collect::<Vec<_>>(),
+        [
+            "_acme-challenge.example.com",
+            "example.com",
+            "www.example.com",
+            "*.example.com"
+        ]
+    );
 }
 
 #[test]

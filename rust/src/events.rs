@@ -7,6 +7,13 @@ use laravel::str::Uuid;
 
 use crate::Domain;
 
+/// A zero downtime domain is verified and resolves, so the customer can publish its origin records.
+#[derive(Event, Queueable)]
+pub struct DomainPreVerified {
+    /// The domain.
+    pub domain: Domain,
+}
+
 /// A domain is ready to serve its owner.
 #[derive(Event, Queueable)]
 pub struct DomainActivated {

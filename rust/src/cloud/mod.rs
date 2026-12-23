@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::{DnsRecord, OperatorError};
+use crate::{DnsRecord, DomainOptions, OperatorError};
 
 pub(crate) use client::Client;
 #[cfg(test)]
@@ -23,10 +23,16 @@ pub(crate) enum Cloud {
 }
 
 impl Cloud {
-    pub(crate) async fn create(&self, environment: &str, hostname: &str, idempotency_key: &str) -> Outcome {
+    pub(crate) async fn create(
+        &self,
+        environment: &str,
+        hostname: &str,
+        options: DomainOptions,
+        idempotency_key: &str,
+    ) -> Outcome {
         match self {
-            Self::Live(client) => client.create(environment, hostname, idempotency_key).await,
-            Self::Fake(memory) => memory.create(hostname, idempotency_key),
+            Self::Live(client) => client.create(environment, hostname, options, idempotency_key).await,
+            Self::Fake(memory) => memory.create(hostname, options, idempotency_key),
         }
     }
 
@@ -135,9 +141,20 @@ impl Outcome {
 pub(crate) struct CloudDomain {
     pub(crate) id: String,
     pub(crate) name: String,
-    pub(crate) hostname_status: Option<String>,
-    pub(crate) ssl_status: Option<String>,
-    pub(crate) origin_status: Option<String>,
+    /// `None` in lists.
+    pub(crate) stage: Option<String>,
+    /// What applies to the hostname itself.
+    pub(crate) root: CloudName,
+    /// These two are `None` in lists.
+    pub(crate) www: Option<CloudName>,
+    pub(crate) wildcard: Option<CloudName>,
+}
+
+/// One of the names that a domain covers.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CloudName {
+    /// The statuses of the hostname, the certificate and the origin.
+    pub(crate) statuses: [Option<String>; 3],
     /// `None` when the response had no records, as in lists.
     pub(crate) records: Option<Vec<DnsRecord>>,
 }
@@ -147,19 +164,101 @@ impl CloudDomain {
     pub(crate) fn parse(resource: &Value) -> Option<Self> {
         let attributes = resource["attributes"].as_object()?;
         let text = |name: &str| attributes.get(name).and_then(Value::as_str).map(str::to_owned);
+        let name = |name: &str| attributes.get(name).and_then(CloudName::parse);
 
         Some(Self {
             id: filled(&resource["id"])?,
             name: text("name").unwrap_or_default(),
-            hostname_status: text("hostname_status"),
-            ssl_status: text("ssl_status"),
-            origin_status: text("origin_status"),
+            stage: text("stage"),
+            root: CloudName::parse(&resource["attributes"])?,
+            www: name("www"),
+            wildcard: name("wildcard"),
+        })
+    }
+
+    /// Combines the statuses of every name that the options ask for.
+    pub(crate) fn statuses(&self, options: DomainOptions) -> [Option<String>; 3] {
+        let names = self.names(options);
+
+        std::array::from_fn(|index| {
+            let statuses: Vec<_> = names
+                .iter()
+                .map(|name| name.and_then(|name| name.statuses[index].as_deref()))
+                .collect();
+
+            combine(&statuses).map(str::to_owned)
+        })
+    }
+
+    /// Lists the records of every name that the options ask for, each only once. Returns `None` if
+    /// the response had none, as in lists.
+    pub(crate) fn records(&self, options: DomainOptions) -> Option<Vec<DnsRecord>> {
+        let lists: Vec<_> = self
+            .names(options)
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.records.as_ref())
+            .collect();
+        if lists.is_empty() {
+            return None;
+        }
+
+        let mut records: Vec<DnsRecord> = Vec::new();
+        for record in lists.into_iter().flatten() {
+            let repeats = |other: &DnsRecord| {
+                (&other.kind, &other.name, &other.value) == (&record.kind, &record.name, &record.value)
+            };
+            if !records.iter().any(repeats) {
+                records.push(record.clone());
+            }
+        }
+
+        Some(records)
+    }
+
+    /// The names that the options ask for. One that the response lacks is `None`.
+    fn names(&self, options: DomainOptions) -> Vec<Option<&CloudName>> {
+        let mut names = vec![Some(&self.root)];
+        if options.www_redirect.is_some() {
+            names.push(self.www.as_ref());
+        }
+        if options.wildcard {
+            names.push(self.wildcard.as_ref());
+        }
+
+        names
+    }
+}
+
+impl CloudName {
+    fn parse(value: &Value) -> Option<Self> {
+        let attributes = value.as_object()?;
+        let status = |name: &str| attributes.get(name).and_then(Value::as_str).map(str::to_owned);
+
+        Some(Self {
+            statuses: ["hostname_status", "ssl_status", "origin_status"].map(status),
             records: attributes
                 .get("dns_records")
                 .filter(|records| records.is_object())
                 .map(parse_records),
         })
     }
+}
+
+/// Combines one status of several names: a failure if any has one, else the first that isn't
+/// verified.
+fn combine<'a>(statuses: &[Option<&'a str>]) -> Option<&'a str> {
+    statuses
+        .iter()
+        .find(|status| is_failure(**status))
+        .or_else(|| statuses.iter().find(|status| **status != Some("verified")))
+        .copied()
+        .unwrap_or(Some("verified"))
+}
+
+/// Whether Laravel Cloud stopped trying.
+pub(crate) fn is_failure(status: Option<&str>) -> bool {
+    matches!(status, Some("failed" | "disabled"))
 }
 
 /// Lists the records to show to the customer, in a stable order.

@@ -9,7 +9,7 @@ domain.dns_records(); // What your customer has to publish, once a job has creat
 ```
 
 > [!NOTE]
-> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0.
+> This is an early, community-maintained package. It isn't an official Laravel product, and its API may change before version 1.0. The [domain options](#choose-how-it-connects) haven't been tested on Laravel Cloud yet.
 
 ## Requirements
 
@@ -52,7 +52,11 @@ pub struct Team {
 impl HasCustomDomains for Team {}
 ```
 
-Then run `migrate`, which creates the `cloud_domains` table.
+Then run `migrate`, which creates the `cloud_domains` and `cloud_domain_locks` tables.
+
+### Upgrading
+
+After you update the package, run `migrate` before the new version handles requests or jobs, because it needs the new columns. Your domains keep working as they did, and the previous version can still add domains until you replace it. Use the options only once every process runs the new version, because the previous one ignores them.
 
 ### Connect Laravel Cloud
 
@@ -107,6 +111,8 @@ A `HostnameError` is `Invalid`, `Reserved` or `Unavailable`. The other errors ar
 
 The package doesn't know who may manage a team's domains, so authorize the user first.
 
+Adding domains takes turns. If you add one inside a transaction of your own, keep it short, because other requests that add a domain wait until it ends.
+
 > [!WARNING]
 > Laravel Cloud checks that a domain points to your application, but it can't tell which of your tenants owns it. If you don't trust every tenant, verify who owns a domain yourself before you call `add_custom_domain`.
 
@@ -131,9 +137,56 @@ Application::configure()
 # ;
 ```
 
+### Choose how it connects
+
+By default, a customer publishes one A record, and the domain connects after that. Pass `DomainOptions` to `add_custom_domain_with` to change that for a domain:
+
+```rust
+use laravel_cloud_domains::{Cloudflare, DomainOptions, WwwRedirect};
+# use laravel_cloud_domains::{AddDomainError, HasCustomDomains};
+
+# async fn connect(team: impl HasCustomDomains) -> Result<(), AddDomainError> {
+team.add_custom_domain_with(
+    "example.com",
+    DomainOptions {
+        zero_downtime: true,
+        cloudflare: Cloudflare::Proxy,
+        www_redirect: Some(WwwRedirect::WwwToRoot),
+        wildcard: true,
+    },
+)
+.await?;
+
+// Leave out what you don't need.
+let options = DomainOptions {
+    wildcard: true,
+    ..Default::default()
+};
+team.add_custom_domain_with("example.org", options).await?;
+# Ok(()) }
+```
+
+| Option | What it does |
+| --- | --- |
+| `zero_downtime` | Verifies the domain before your customer switches their DNS. Use it for a domain that already serves a live site. [See the steps](#move-a-live-site-without-downtime) |
+| `cloudflare` | `Cloudflare::Dns` if the customer's DNS is on Cloudflare, or `Cloudflare::Proxy` if Cloudflare also proxies the domain. The default is `Cloudflare::None` |
+| `www_redirect` | Also connects the `www.` name, and redirects `WwwRedirect::WwwToRoot` or `WwwRedirect::RootToWww`. Both names resolve to the same domain |
+| `wildcard` | Also connects every subdomain, such as `shop.example.com`. They all resolve to the same domain |
+
+Options can't change later. Remove the domain and add it again instead. Adding a domain that the team already has returns it with the options it has.
+
+With a `www` redirect or a wildcard, the domain becomes active only once every name is verified, so your customer has to publish all the records.
+
+A wildcard belongs to one team. Nobody else can add a hostname below it, and adding it fails with `HostnameError::Unavailable` if another team already has one there. The same team can add `shop.example.com` as its own domain, which then wins over the wildcard. Deeper names, such as `a.shop.example.com`, don't resolve through a wildcard. A wildcard above one of your [reserved hostnames](#configuration), such as the host of `APP_URL`, is refused.
+
+> [!WARNING]
+> A tenant can add a wildcard for a name they don't own, even for a shared suffix such as `co.uk`. It won't connect, but nobody else can add a hostname below it until you remove it. If you don't trust every tenant, verify who owns a domain before you add a wildcard for it. You can also add shared suffixes to `reserved`, which doesn't stop anyone from adding `example.co.uk`.
+
 ### Show the DNS records
 
-`domain.dns_records()` lists the records that Laravel Cloud asks for, usually one A record. Each has a `kind`, `name` and `value`. It's empty for a few seconds after you add a domain, while a job creates it there.
+`domain.dns_records()` lists the records that Laravel Cloud asks for, usually one A record. Each has a `kind`, `name` and `value`, and a `purpose`: `ownership`, `certificate` or `origin`. It's empty for a few seconds after you add a domain, while a job creates it there.
+
+Tell your customers to keep the `certificate` records, whose names start with `_acme-challenge`, because Laravel Cloud renews the certificate with them. On Cloudflare, those must be set to "DNS only", even if the domain itself is proxied.
 
 The package checks every minute for the first 15 minutes, then every five minutes. To check sooner, for example from a button:
 
@@ -143,12 +196,37 @@ domain.verify().await?;
 # Ok(()) }
 ```
 
+### Move a live site without downtime
+
+A domain with `zero_downtime` takes two steps, so tell your customer when to do each:
+
+1. While the domain is `State::PreVerifying`, `dns_records()` has only the records that prove ownership and issue the certificate. The customer publishes those, and their current site keeps running.
+2. Once the domain is `State::PreVerified`, `DomainPreVerified` is dispatched and `dns_records()` has the origin records too. The customer switches to those.
+
+```rust
+use laravel::event::{Event, listener};
+use laravel_cloud_domains::events::DomainPreVerified;
+
+#[listener]
+pub async fn ask_for_the_switch(event: Event<DomainPreVerified>) -> laravel::Result<()> {
+    for record in event.domain.dns_records().iter().filter(|record| record.purpose == "origin") {
+        tracing::info!(name = record.name, value = record.value, "The customer can publish this now");
+    }
+
+    Ok(())
+}
+```
+
+A pre-verified domain already resolves, so your application can serve requests as soon as the customer's DNS changes. It becomes `State::Active` after that. [Laravel Cloud gives up](https://cloud.laravel.com/docs/domains) if the customer takes too long, about 12 hours for the first step and 48 more for the second. The domain then needs attention.
+
 ### Follow its progress
 
 | `domain.state` | Meaning |
 | --- | --- |
 | `State::Provisioning` | Creating the domain on Laravel Cloud |
-| `State::PendingDns` | Waiting for the A record |
+| `State::PreVerifying` | With `zero_downtime`: waiting for the ownership and certificate records |
+| `State::PreVerified` | With `zero_downtime`: ready for the customer to switch their DNS. Resolves already |
+| `State::PendingDns` | Waiting for the origin records |
 | `State::PendingTls` | Waiting for the certificate |
 | `State::Active` | Ready |
 | `State::NeedsAttention` | Couldn't be connected, or is gone from Laravel Cloud |
@@ -162,7 +240,7 @@ domain.verify().await?;
 | `Reason::HostnameUnavailable` | The domain, or a wildcard that covers it, is in use elsewhere. Free it there, then call `verify` |
 | `Reason::NotReady` | Laravel Cloud reported that an active domain is no longer fully verified. It keeps resolving, but check its DNS records |
 
-Listen for `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved` to follow changes:
+Listen for `DomainPreVerified`, `DomainActivated`, `DomainDeactivated`, `DomainNeedsAttention` and `DomainRemoved` to follow changes:
 
 ```rust
 use laravel::event::{Event, listener};
@@ -250,7 +328,7 @@ pub async fn home(CustomDomain(found): CustomDomain<Team>) -> String {
 }
 ```
 
-Only active domains with an existing owner of that model resolve. On Laravel Cloud, Laravel Rust accepts requests for your customers' domains by itself, unless you gave `trust_hosts` a list of your own.
+Only active and pre-verified domains with an existing owner of that model resolve. On Laravel Cloud, Laravel Rust accepts requests for your customers' domains by itself, unless you gave `trust_hosts` a list of your own.
 
 ### Remove a domain
 
@@ -308,7 +386,7 @@ async fn customers_reach_their_team(app: Application) -> laravel::Result<()> {
 }
 ```
 
-Use `provision`, `activate`, `fail` and `finish_removal` to move a domain along.
+Use `provision`, `pre_verify`, `activate`, `fail` and `finish_removal` to move a domain along.
 
 ## Limitations
 

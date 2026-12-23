@@ -5,9 +5,11 @@ use std::time::Duration;
 use laravel::http::Method;
 use laravel::http::client;
 use laravel::testing::prelude::*;
+use serde::Deserialize;
 use serde_json::Value;
 
-use super::cloud_answer;
+use super::{cloud_answer, fixture};
+use crate::DomainOptions;
 use crate::cloud::{Action, Client};
 
 fn bare() -> Application {
@@ -24,7 +26,7 @@ async fn the_create_request_matches_the_specification(_app: Application) {
     );
 
     let outcome = Client::new("secret")
-        .create("env-1", "portal.example.com", "claim-1")
+        .create("env-1", "portal.example.com", DomainOptions::default(), "claim-1")
         .await;
 
     assert_eq!(outcome.domain().map(|domain| domain.id.as_str()), Some("domain-1"));
@@ -43,6 +45,33 @@ async fn the_create_request_matches_the_specification(_app: Application) {
                     "verification_method": "real_time",
                 })
     });
+}
+
+#[laravel::test(app = bare)]
+async fn each_option_changes_the_create_request(_app: Application) {
+    #[derive(Deserialize)]
+    struct File {
+        requests: Vec<Case>,
+    }
+    #[derive(Deserialize)]
+    struct Case {
+        options: DomainOptions,
+        body: Value,
+    }
+    let Some(file) = fixture::<File>("options.json") else {
+        return;
+    };
+
+    assert!(!file.requests.is_empty());
+    for case in file.requests {
+        let http = client::fake();
+
+        Client::new("secret")
+            .create("env-1", "portal.example.com", case.options, "claim-1")
+            .await;
+
+        assert_eq!(http.sent()[0].data(), case.body, "{:?}", case.options);
+    }
 }
 
 #[laravel::test(app = bare)]
@@ -68,7 +97,9 @@ async fn an_unreadable_response_is_tried_again(_app: Application) {
 
         assert_eq!(api.list("env-1").await.action, Action::Retry, "{body}");
         assert_eq!(
-            api.create("env-1", "portal.example.com", "key").await.action,
+            api.create("env-1", "portal.example.com", DomainOptions::default(), "key")
+                .await
+                .action,
             Action::Retry,
             "{body}"
         );
@@ -104,7 +135,9 @@ async fn responses_become_actions(_app: Application) {
         (Action::Retry, Some(Duration::from_mins(15))),
         (Action::Retry, None),
     ] {
-        let outcome = api.create("env-1", "portal.example.com", "key").await;
+        let outcome = api
+            .create("env-1", "portal.example.com", DomainOptions::default(), "key")
+            .await;
 
         assert_eq!((outcome.action, outcome.retry_after), (action, retry_after));
     }

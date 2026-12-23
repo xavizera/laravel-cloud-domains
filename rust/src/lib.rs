@@ -21,7 +21,7 @@ use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
 
 pub use config::CloudDomainsConfig;
-pub use domain::{DnsRecord, Domain, OperatorError, Reason, State};
+pub use domain::{Cloudflare, DnsRecord, Domain, DomainOptions, OperatorError, Reason, State, WwwRedirect};
 pub use error::{AddDomainError, HostnameError, NotConfigured};
 pub use middleware::{CustomDomain, ResolveCustomDomain};
 pub use owner::{HasCustomDomains, resolve};

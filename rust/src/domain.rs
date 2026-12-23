@@ -6,14 +6,21 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::HasCustomDomains;
+use crate::hostname::with_www;
 use crate::lifecycle::CloudDomains;
 
-/// Where a domain is in its lifecycle. Only an active domain resolves.
+/// Where a domain is in its lifecycle. Only an active or pre-verified domain resolves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     /// The domain is being created on Laravel Cloud.
     Provisioning,
+    /// Zero downtime only. The customer has to publish the ownership and certificate records among the
+    /// [DNS records](Domain::dns_records).
+    PreVerifying,
+    /// Zero downtime only. The domain resolves, and is ready for the customer to publish the origin
+    /// records.
+    PreVerified,
     /// The customer has to publish the [DNS records](Domain::dns_records).
     PendingDns,
     /// DNS is correct and the certificate is on its way.
@@ -27,8 +34,10 @@ pub enum State {
 }
 
 impl State {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Provisioning,
+        Self::PreVerifying,
+        Self::PreVerified,
         Self::PendingDns,
         Self::PendingTls,
         Self::Active,
@@ -37,8 +46,49 @@ impl State {
     ];
 
     pub(crate) const fn is_pending(self) -> bool {
-        matches!(self, Self::PendingDns | Self::PendingTls)
+        matches!(
+            self,
+            Self::PreVerifying | Self::PreVerified | Self::PendingDns | Self::PendingTls
+        )
     }
+}
+
+/// How the customer uses Cloudflare for a domain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Cloudflare {
+    /// Not at all.
+    #[default]
+    None,
+    /// Cloudflare hosts the domain's DNS, without its proxy.
+    Dns,
+    /// Cloudflare hosts the domain's DNS and proxies the hostname.
+    Proxy,
+}
+
+/// Which way to redirect between a hostname and its `www.` name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum WwwRedirect {
+    /// From `example.com` to `www.example.com`.
+    RootToWww,
+    /// From `www.example.com` to `example.com`.
+    WwwToRoot,
+}
+
+/// What an owner chooses when they [add a hostname](HasCustomDomains::add_custom_domain_with). It
+/// can't change afterwards. The default is a domain without any of these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Deserialize), serde(default, deny_unknown_fields))]
+pub struct DomainOptions {
+    /// Whether Laravel Cloud verifies the domain before the customer switches their DNS.
+    pub zero_downtime: bool,
+    /// How the customer uses Cloudflare.
+    pub cloudflare: Cloudflare,
+    /// Connects the `www.` name too, and redirects one name to the other.
+    pub www_redirect: Option<WwwRedirect>,
+    /// Whether the domain also covers its subdomains.
+    pub wildcard: bool,
 }
 
 /// A problem that the customer can act on.
@@ -96,6 +146,14 @@ pub struct Domain {
     pub owner_id: String,
     /// The hostname, in lowercase.
     pub hostname: String,
+    /// Whether Laravel Cloud verifies the domain before the customer switches their DNS.
+    pub zero_downtime: bool,
+    /// How the customer uses Cloudflare.
+    pub cloudflare: Cloudflare,
+    /// Which way to redirect between the hostname and its `www.` name, if the domain covers both.
+    pub www_redirect: Option<WwwRedirect>,
+    /// Whether the domain also covers the subdomains of its hostname.
+    pub wildcard: bool,
     /// Where the domain is in its lifecycle.
     pub state: State,
     /// What the customer has to fix, if anything.
@@ -140,16 +198,32 @@ pub struct Domain {
 
 impl Domain {
     /// The records that Laravel Cloud asks the customer to publish. It's empty until a job has
-    /// created the domain there.
+    /// created the domain there. While a domain is [`State::PreVerifying`], it leaves out the origin
+    /// records, so that the customer doesn't switch too early.
     #[must_use]
     pub fn dns_records(&self) -> &[DnsRecord] {
         self.records.as_ref().map_or(&[], |records| &records.0)
     }
 
-    /// Whether the domain may serve its owner.
+    /// Whether the domain is active. A [pre-verified](State::PreVerified) domain isn't, but resolves
+    /// too.
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.state == State::Active
+    }
+
+    pub(crate) const fn options(&self) -> DomainOptions {
+        DomainOptions {
+            zero_downtime: self.zero_downtime,
+            cloudflare: self.cloudflare,
+            www_redirect: self.www_redirect,
+            wildcard: self.wildcard,
+        }
+    }
+
+    /// The `www.` name, if the domain covers it.
+    pub(crate) fn www_name(&self) -> Option<String> {
+        self.www_redirect.map(|_| with_www(&self.hostname))
     }
 
     /// Loads the owner, or returns `None` if it's gone or another kind of model.

@@ -53,14 +53,26 @@ impl FakeCloud {
         }
     }
 
+    /// Verifies a zero downtime domain before the customer switches their DNS, creating it first if
+    /// needed. Panics if the domain doesn't have that option.
+    pub async fn pre_verify(&self, domain: &mut Domain) {
+        assert!(
+            domain.zero_downtime,
+            "only a zero downtime domain can be pre-verified, and {} isn't one",
+            domain.hostname
+        );
+
+        self.report(domain, ["verified", "verified", "pending"]).await;
+    }
+
     /// Connects the domain, creating it first if needed.
     pub async fn activate(&self, domain: &mut Domain) {
-        self.report(domain, "verified").await;
+        self.report(domain, ["verified"; 3]).await;
     }
 
     /// Makes Laravel Cloud give up on the domain.
     pub async fn fail(&self, domain: &mut Domain) {
-        self.report(domain, "failed").await;
+        self.report(domain, ["failed"; 3]).await;
     }
 
     /// Finishes the removal of a domain.
@@ -72,13 +84,13 @@ impl FakeCloud {
         }
     }
 
-    async fn report(&self, domain: &mut Domain, status: &str) {
+    async fn report(&self, domain: &mut Domain, statuses: [&str; 3]) {
         self.provision(domain).await;
 
         let (Some(cloud_id), Cloud::Fake(memory)) = (&domain.cloud_id, &self.domains.cloud) else {
             return;
         };
-        memory.report(cloud_id, &domain.hostname, status);
+        memory.report(cloud_id, &domain.hostname, domain.options(), statuses);
 
         if domain.next_check_at.is_some() {
             check(domain.update().next_check_at(laravel::now()).await);
