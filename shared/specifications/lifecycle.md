@@ -59,7 +59,7 @@ It also exits with an error if any claim has an operator error.
 
 ## Prune command
 
-`cloud-domains:prune` removes the claims that are in `needs_attention`, were never active (`activated_at` is null) and last changed at least `--days` days ago (`updated_at` is at or before that moment), 7 by default. `--days` is a whole number of at least 1. Recheck all three conditions under the row lock before each removal, because the customer may have retried setup. Each removal then follows the normal steps under Removing. The command prints how many claims it removed, and is never scheduled by the package.
+`cloud-domains:prune` removes the claims that are in `needs_attention`, were never active (`activated_at` is null) and last changed at least `--days` days ago (`updated_at` is at or before that moment), 7 by default. `--days` is a whole number from 1 to 3650. Recheck all three conditions under the row lock before each removal, because the customer may have retried setup. Each removal then follows the normal steps under Removing. The command prints how many claims it removed, and is never scheduled by the package.
 
 ## Claiming
 

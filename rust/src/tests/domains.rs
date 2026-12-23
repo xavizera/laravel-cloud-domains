@@ -705,13 +705,13 @@ async fn pruning_removes_only_old_setups_that_never_connected(app: Application) 
     };
     let events = event::fake();
 
-    for days in ["0", "-1", "1.5", "week", ""] {
+    for days in ["0", "-1", "1.5", "week", "", "3651", "99999999999999"] {
         app.command(&format!("cloud-domains:prune --days='{days}'"))
             .await
             .assert_exit_code(1)
-            .assert_error_output_contains("--days must be a whole number of at least 1.");
+            .assert_error_output_contains("--days must be a whole number from 1 to 3650.");
     }
-    app.command("cloud-domains:prune --days=99999999999999")
+    app.command("cloud-domains:prune --days=3650")
         .await
         .assert_successful()
         .assert_error_output_contains("Removed 0 domains.");

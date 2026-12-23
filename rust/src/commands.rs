@@ -22,8 +22,8 @@ async fn prune(
     domains: Inject<CloudDomains>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
-    let Some(days) = days.parse().ok().filter(|days| *days >= 1) else {
-        console.error("--days must be a whole number of at least 1.");
+    let Some(days) = days.parse().ok().filter(|days| (1..=3650).contains(days)) else {
+        console.error("--days must be a whole number from 1 to 3650.");
 
         return Ok(1);
     };

@@ -234,12 +234,8 @@ impl CloudDomains {
 
     /// Removes the domains that never connected and haven't changed for a number of days. Returns
     /// how many.
-    pub(crate) async fn prune(&self, days: u64) -> laravel::Result<usize> {
-        // No domain is older than the epoch, and some databases can't compare with much earlier times.
-        let last_change = now()
-            .checked_sub(DAY.saturating_mul(days.try_into().unwrap_or(u32::MAX)))
-            .unwrap_or(Timestamp::UNIX_EPOCH)
-            .max(Timestamp::UNIX_EPOCH);
+    pub(crate) async fn prune(&self, days: u32) -> laravel::Result<usize> {
+        let last_change = now() - DAY * days;
         let mut removed = 0;
 
         for id in abandoned(last_change).pluck(Domain::id).await? {

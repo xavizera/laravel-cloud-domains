@@ -516,6 +516,7 @@ func TestPruningRemovesOnlyOldSetupsThatNeverConnected(t *testing.T) {
 	client.Command("cloud-domains:prune").AssertSuccessful().AssertErrorOutputContains("Removed 1 domain.")
 	states(clouddomains.StateRemoving, clouddomains.StateNeedsAttention, clouddomains.StateNeedsAttention, clouddomains.StatePendingDNS)
 
+	client.Command("cloud-domains:prune --days=3650").AssertSuccessful().AssertErrorOutputContains("Removed 0 domains.")
 	client.Command("cloud-domains:prune --days=6").AssertSuccessful().AssertErrorOutputContains("Removed 1 domain.")
 	client.Command("cloud-domains:prune --days=1").AssertSuccessful().AssertErrorOutputContains("Removed 0 domains.")
 	states(clouddomains.StateRemoving, clouddomains.StateRemoving, clouddomains.StateNeedsAttention, clouddomains.StatePendingDNS)
@@ -555,9 +556,9 @@ func TestPruningNeedsAWholeNumberOfDays(t *testing.T) {
 	clouddomainstest.New(t, client).Fail(domain)
 	client.Travel(365 * 24 * time.Hour)
 
-	for _, days := range []string{"0", "-1"} {
+	for _, days := range []string{"0", "-1", "3651", "9223372036854775807"} {
 		client.Command("cloud-domains:prune --days=" + days).AssertFailed().
-			AssertErrorOutputContains("--days must be a whole number of at least 1.")
+			AssertErrorOutputContains("--days must be a whole number from 1 to 3650.")
 	}
 	for _, days := range []string{"1.5", "week", ""} {
 		client.Command("cloud-domains:prune --days=" + days).AssertExitCode(2)

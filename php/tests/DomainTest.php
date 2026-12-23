@@ -97,6 +97,7 @@ final class DomainTest extends TestCase
         $connected = $domain('connected', ['activated_at' => now()->subYear()]);
         $pending = $domain('pending', ['state' => DomainState::PendingDns]);
 
+        $this->artisan('cloud-domains:prune', ['--days' => '3650'])->expectsOutputToContain('Removed 0 domains.')->assertSuccessful();
         $this->artisan('cloud-domains:prune')->expectsOutputToContain('Removed 1 domain.')->assertSuccessful();
 
         $states = fn () => array_map(fn (Domain $domain) => $domain->fresh()?->state, [$old, $recent, $connected, $pending]);
@@ -140,13 +141,15 @@ final class DomainTest extends TestCase
     #[TestWith(['1.5'])]
     #[TestWith(['week'])]
     #[TestWith([''])]
+    #[TestWith(['3651'])]
+    #[TestWith(['9223372036854775807'])]
     public function pruning_needs_a_whole_number_of_days(string $days): void
     {
         $domain = CloudDomains::fake()->fail($this->team()->addCustomDomain('portal.example.com'));
         $this->travel(1)->year();
 
         $this->artisan('cloud-domains:prune', ['--days' => $days])
-            ->expectsOutputToContain('--days must be a whole number of at least 1.')
+            ->expectsOutputToContain('--days must be a whole number from 1 to 3650.')
             ->assertFailed();
 
         $this->assertSame(DomainState::NeedsAttention, $domain->refresh()->state);

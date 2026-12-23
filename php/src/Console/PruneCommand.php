@@ -15,10 +15,10 @@ final class PruneCommand extends Command
 
     public function handle(DomainLifecycle $lifecycle): int
     {
-        $days = filter_var($this->option('days'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $days = filter_var($this->option('days'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 3650]]);
 
         if ($days === false) {
-            $this->components->error('--days must be a whole number of at least 1.');
+            $this->components->error('--days must be a whole number from 1 to 3650.');
 
             return self::FAILURE;
         }
