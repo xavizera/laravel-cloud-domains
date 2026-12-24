@@ -46,6 +46,8 @@ Then run `migrate`, which creates the `cloud_domains` and `cloud_domain_locks` t
 
 Run `migrate` when you upgrade to a version with [options](#choose-options), before the new code runs. It adds the options to `cloud_domains`, and creates `cloud_domain_locks`. The domains that you have keep working as they do now, and the previous version can still add domains until your deployment is done. Use the options only once every process runs the new version, because the previous one ignores them.
 
+Old queue workers may still run for a while after a deployment, because Laravel Cloud [lets running processes complete](https://cloud.laravel.com/docs/deployments). If one of them creates a domain, Laravel Cloud never gets its options, although the domain still shows them. Remove the domain, wait for `DomainRemoved`, and add it again once the old workers have stopped.
+
 ### Connect Laravel Cloud
 
 [Create an API token](../README.md#connect-laravel-cloud) and add it to your environment:

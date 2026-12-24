@@ -47,6 +47,8 @@ php artisan migrate
 
 Run it before the new version handles requests or jobs, because it needs the new columns. Your domains keep working as they did, and the previous version can still add domains until you replace it. Use the options only once every process runs the new version, because the previous one ignores them.
 
+Old queue workers may still run for a while after a deployment, because Laravel Cloud [lets running processes complete](https://cloud.laravel.com/docs/deployments). If one of them creates a domain, Laravel Cloud never gets its options, although the domain still shows them. Remove the domain, wait for `DomainRemoved`, and add it again once the old workers have stopped.
+
 ### Connect Laravel Cloud
 
 Create an API token in your organization's settings. Limit it to one environment and to these permissions:
