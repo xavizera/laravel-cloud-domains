@@ -3,6 +3,7 @@
 namespace Xavizera\CloudDomains\Testing;
 
 use Illuminate\Contracts\Foundation\Application;
+use InvalidArgumentException;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
@@ -51,11 +52,23 @@ final class CloudDomainsFake
     }
 
     /**
+     * Verify a zero downtime domain before its customer switches their DNS, creating it first if needed.
+     */
+    public function preVerify(Domain $domain): Domain
+    {
+        if (! $domain->zero_downtime) {
+            throw new InvalidArgumentException("Only a zero downtime domain can be pre-verified, and {$domain->hostname} isn't one.");
+        }
+
+        return $this->report($domain, ['verified', 'verified', 'pending']);
+    }
+
+    /**
      * Connect the domain, creating it first if needed.
      */
     public function activate(Domain $domain): Domain
     {
-        return $this->report($domain, 'verified');
+        return $this->report($domain, ['verified', 'verified', 'verified']);
     }
 
     /**
@@ -63,7 +76,7 @@ final class CloudDomainsFake
      */
     public function fail(Domain $domain): Domain
     {
-        return $this->report($domain, 'failed');
+        return $this->report($domain, ['failed', 'failed', 'failed']);
     }
 
     /**
@@ -78,12 +91,15 @@ final class CloudDomainsFake
         }
     }
 
-    private function report(Domain $domain, string $status): Domain
+    /**
+     * @param  array{string, string, string}  $statuses  Those of the hostname, the certificate and the origin.
+     */
+    private function report(Domain $domain, array $statuses): Domain
     {
         $this->provision($domain);
 
         if ($domain->cloud_id !== null) {
-            $this->cloud->put($domain->cloud_id, $domain->hostname, $status);
+            $this->cloud->put($domain->cloud_id, $domain->hostname, $domain->options(), 'origin', $statuses);
 
             Domain::query()->whereKey($domain->id)->whereNotNull('next_check_at')->update(['next_check_at' => now()]);
 

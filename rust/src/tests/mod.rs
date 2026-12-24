@@ -17,7 +17,7 @@ use laravel::time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::{CloudDomainsServiceProvider, Domain, HasCustomDomains, resolve};
+use crate::{CloudDomainsServiceProvider, Cloudflare, Domain, DomainOptions, HasCustomDomains, WwwRedirect, resolve};
 
 laravel::db::migrations!(fn migrations = "src/tests/migrations");
 
@@ -48,6 +48,25 @@ pub struct Account {
 }
 
 impl HasCustomDomains for Account {}
+
+const WILDCARD: DomainOptions = DomainOptions {
+    wildcard: true,
+    ..PLAIN
+};
+const WITH_WWW: DomainOptions = DomainOptions {
+    www_redirect: Some(WwwRedirect::WwwToRoot),
+    ..PLAIN
+};
+const ZERO_DOWNTIME: DomainOptions = DomainOptions {
+    zero_downtime: true,
+    ..PLAIN
+};
+const PLAIN: DomainOptions = DomainOptions {
+    zero_downtime: false,
+    cloudflare: Cloudflare::None,
+    www_redirect: None,
+    wildcard: false,
+};
 
 fn database_url() -> String {
     std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| "sqlite::memory:".to_owned())

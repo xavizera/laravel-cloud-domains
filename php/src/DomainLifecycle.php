@@ -18,6 +18,7 @@ use Xavizera\CloudDomains\Events\DomainActivated;
 use Xavizera\CloudDomains\Events\DomainDeactivated;
 use Xavizera\CloudDomains\Events\DomainNeedsAttention;
 use Xavizera\CloudDomains\Events\DomainNeedsOperator;
+use Xavizera\CloudDomains\Events\DomainPreVerified;
 use Xavizera\CloudDomains\Events\DomainRemoved;
 use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 use Xavizera\CloudDomains\Jobs\PollDomains;
@@ -82,7 +83,7 @@ class DomainLifecycle
     {
         $domain->refresh();
 
-        if (in_array($domain->state, [DomainState::PendingDns, DomainState::PendingTls], true)) {
+        if (in_array($domain->state, DomainState::pending(), true)) {
             RefreshDomain::dispatch($domain->id)->afterCommit();
 
             return;
@@ -179,7 +180,7 @@ class DomainLifecycle
         MissingConfiguration::check($this->config);
 
         if ($domain->cloud_id === null
-            || ! in_array($domain->state, [DomainState::PendingDns, DomainState::PendingTls], true)
+            || ! in_array($domain->state, DomainState::pending(), true)
             || $this->environmentChanged($domain)) {
             return;
         }
@@ -220,7 +221,11 @@ class DomainLifecycle
 
             $found = $list->findById((string) $domain->cloud_id);
 
-            $found ? $this->apply($domain, $found) : $this->confirmMissing($domain);
+            match (true) {
+                $found === null => $this->confirmMissing($domain),
+                $this->needsDetails($domain) => $this->lookUp($domain),
+                default => $this->apply($domain, $found),
+            };
         }
     }
 
@@ -257,10 +262,12 @@ class DomainLifecycle
         }
 
         if ($result->ok() && $result->domain()) {
+            $state = $domain->zero_downtime ? DomainState::PreVerifying : DomainState::PendingDns;
+
             $created = $this->update($domain, [
-                'state' => DomainState::PendingDns,
+                'state' => $state,
                 'cloud_id' => $result->domain()->id,
-                'dns_records' => $result->domain()->dnsRecords ?? [],
+                'dns_records' => $this->recordsFor($state, $result->domain()->records($domain->options()) ?? []),
                 'create_refused_at' => null,
                 'operator_error' => null,
                 'next_check_at' => now(),
@@ -361,7 +368,12 @@ class DomainLifecycle
             return null;
         }
 
-        $result = $this->cloud->create($domain->environment_id, $domain->hostname, $domain->id.'-'.$domain->attempt);
+        $result = $this->cloud->create(
+            $domain->environment_id,
+            $domain->hostname,
+            $domain->options(),
+            $domain->id.'-'.$domain->attempt,
+        );
 
         if ($result->action === Action::Find) {
             $list = $this->cloud->list($domain->environment_id);
@@ -440,6 +452,26 @@ class DomainLifecycle
     }
 
     /**
+     * Determine if the list says too little about a domain. It has only the statuses of the hostname itself.
+     */
+    private function needsDetails(Domain $domain): bool
+    {
+        return $domain->state === DomainState::PreVerifying || $domain->www_redirect !== null || $domain->wildcard;
+    }
+
+    /**
+     * Get a domain that the list has. If it isn't found now, the two disagree and nothing is confirmed.
+     */
+    private function lookUp(Domain $domain): void
+    {
+        $result = $this->cloud->get((string) $domain->cloud_id);
+
+        $result->ok() && $result->domain()
+            ? $this->apply($domain, $result->domain())
+            : $this->postpone($domain, $result);
+    }
+
+    /**
      * Get a domain that is missing from the list, because pages can shift between requests.
      */
     private function confirmMissing(Domain $domain): void
@@ -477,18 +509,30 @@ class DomainLifecycle
      */
     private function apply(Domain $domain, CloudDomain $cloud): void
     {
-        [$state, $reason] = CloudDomain::stateFor($cloud->hostnameStatus, $cloud->sslStatus, $cloud->originStatus);
+        [$hostname, $ssl, $origin] = $cloud->statuses($domain->options());
+        [$state, $reason] = CloudDomain::stateFor($hostname, $ssl, $origin);
+
+        // Until a zero downtime domain is connected or fails, only its pre-verification matters.
+        if (in_array($domain->state, [DomainState::PreVerifying, DomainState::PreVerified], true)
+            && ! in_array($state, [DomainState::Active, DomainState::NeedsAttention], true)) {
+            $state = $cloud->stage === 'origin' && $ssl === 'verified' ? DomainState::PreVerified : $domain->state;
+        }
 
         $changes = [
-            'hostname_status' => $cloud->hostnameStatus,
-            'ssl_status' => $cloud->sslStatus,
-            'origin_status' => $cloud->originStatus,
+            'hostname_status' => $hostname,
+            'ssl_status' => $ssl,
+            'origin_status' => $origin,
             'operator_error' => null,
             'checked_at' => now(),
         ];
 
-        if ($cloud->dnsRecords !== null) {
-            $changes['dns_records'] = $cloud->dnsRecords;
+        $records = $cloud->records($domain->options());
+
+        if ($records !== null) {
+            // A domain that fails before it's verified isn't ready for the switch either.
+            $failedEarly = $domain->state === DomainState::PreVerifying && $state === DomainState::NeedsAttention;
+
+            $changes['dns_records'] = $this->recordsFor($failedEarly ? $domain->state : $state, $records);
         }
 
         // Losing readiness doesn't change who holds the hostname, so an active domain keeps resolving.
@@ -510,8 +554,22 @@ class DomainLifecycle
         }, match ($state) {
             DomainState::Active => DomainActivated::class,
             DomainState::NeedsAttention => DomainNeedsAttention::class,
+            DomainState::PreVerified => $domain->state === $state ? null : DomainPreVerified::class,
             default => null,
         });
+    }
+
+    /**
+     * Leave out the origin records until a zero downtime domain is ready, so that nobody switches too early.
+     *
+     * @param  list<DnsRecord>  $records
+     * @return list<DnsRecord>
+     */
+    private function recordsFor(DomainState $state, array $records): array
+    {
+        return $state === DomainState::PreVerifying
+            ? array_values(array_filter($records, fn (DnsRecord $record) => $record->purpose !== 'origin'))
+            : $records;
     }
 
     /**

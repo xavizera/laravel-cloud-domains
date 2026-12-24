@@ -33,9 +33,19 @@ final class CloudDomainsServiceProvider extends ServiceProvider
             __DIR__.'/../config/cloud-domains.php' => config_path('cloud-domains.php'),
         ], 'cloud-domains-config');
 
+        $migration = fn (string $name): array => [
+            __DIR__.'/../database/migrations/'.$name => database_path('migrations/'.$name),
+        ];
+        $options = $migration('2026_12_24_000000_add_options_to_cloud_domains_table.php');
+
+        // Listing the directory instead would publish the options twice for the whole provider.
         $this->publishesMigrations([
-            __DIR__.'/../database/migrations' => database_path('migrations'),
+            ...$migration('2026_01_01_000000_create_cloud_domains_table.php'),
+            ...$options,
         ], 'cloud-domains-migrations');
+
+        // Publishing every migration again would create the first table twice.
+        $this->publishesMigrations($options, 'cloud-domains-upgrade-0.4');
 
         $this->commands([SyncCommand::class, StatusCommand::class, PruneCommand::class]);
 

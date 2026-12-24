@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -20,10 +21,12 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 	"go.laravel.com/routing"
+	"go.laravel.com/schema"
 	"go.laravel.com/web"
 
 	clouddomains "github.com/xavizera/laravel-cloud-domains/go"
 	"github.com/xavizera/laravel-cloud-domains/go/clouddomainstest"
+	"github.com/xavizera/laravel-cloud-domains/go/migrations"
 )
 
 func TestADomainGoesFromAddedToRemoved(t *testing.T) {
@@ -99,6 +102,19 @@ func TestEveryKindOfOwnerHasItsOwnDomains(t *testing.T) {
 	count, err := clouddomains.For(&Team{}).Count(ctx)
 	must(t, err)
 	equal(t, "domains of an unsaved owner", count, 0)
+}
+
+func TestOwnersOfAnotherKindWithTheSameKeyStayApart(t *testing.T) {
+	client := newApp(t)
+	team := newTeam(t, client)
+	account := client.Find[Account](team.ID)
+	addWith(t, client, team, "example.com", clouddomains.Options{Wildcard: true})
+
+	for _, hostname := range []string{"example.com", "shop.example.com"} {
+		_, err := clouddomains.Add(client.Context(), &account, hostname)
+		expectCode(t, hostname, err, "hostname_unavailable")
+	}
+	client.AssertDatabaseCount("cloud_domains", 1)
 }
 
 func TestAnUnsavedOwnerIsRefused(t *testing.T) {
@@ -619,4 +635,273 @@ func TestJobsUseTheConfiguredQueue(t *testing.T) {
 	add(t, client, newTeam(t, client), "portal.example.com")
 
 	client.AssertDatabaseCount("jobs", 2).AssertDatabaseMissing("jobs", db.Values{"queue": "default"})
+}
+
+func TestAZeroDowntimeDomainResolvesOncePreVerified(t *testing.T) {
+	client := newApp(t)
+	ctx := client.Context()
+	cloud := clouddomainstest.New(t, client)
+	events := eventtest.New(client, eventtest.Only(
+		clouddomains.DomainPreVerified{}, clouddomains.DomainActivated{}, clouddomains.DomainDeactivated{},
+	))
+	team := newTeam(t, client)
+	domain := addWith(t, client, team, "portal.example.com", clouddomains.Options{ZeroDowntime: true})
+
+	purposes := func(want string) {
+		t.Helper()
+		got := []string{}
+		for _, record := range domain.DNSRecords {
+			got = append(got, record.Purpose)
+		}
+		equal(t, "records", strings.Join(got, " "), want)
+	}
+
+	cloud.Provision(domain)
+	equal(t, "state", domain.State, clouddomains.StatePreVerifying)
+	purposes("ownership certificate")
+	equal(t, "resolved", resolve(t, client, "portal.example.com"), nil)
+
+	cloud.PreVerify(domain)
+	equal(t, "state", domain.State, clouddomains.StatePreVerified)
+	equal(t, "active", domain.IsActive(), false)
+	purposes("ownership certificate origin")
+	equal(t, "resolved", resolve(t, client, "portal.example.com").ID, domain.ID)
+	cloud.PreVerify(domain)
+	events.AssertDispatchedTimes[clouddomains.DomainPreVerified](1)
+
+	cloud.Activate(domain)
+	equal(t, "active", domain.IsActive(), true)
+	events.AssertDispatchedTimes[clouddomains.DomainActivated](1)
+
+	// Only a domain that was active can be deactivated.
+	other := addWith(t, client, team, "other.example.com", clouddomains.Options{ZeroDowntime: true})
+	cloud.PreVerify(other)
+	must(t, clouddomains.Remove(ctx, other))
+	equal(t, "resolved", resolve(t, client, "other.example.com"), nil)
+	failed := addWith(t, client, team, "failed.example.com", clouddomains.Options{ZeroDowntime: true})
+	cloud.PreVerify(failed)
+	cloud.Fail(failed)
+	equal(t, "state", failed.State, clouddomains.StateNeedsAttention)
+	events.AssertNotDispatched[clouddomains.DomainDeactivated]()
+}
+
+func TestADomainCanHaveEveryOption(t *testing.T) {
+	client := newApp(t)
+	cloud := clouddomainstest.New(t, client)
+	team := newTeam(t, client)
+	domain := addWith(t, client, team, "example.com", clouddomains.Options{
+		ZeroDowntime: true, Cloudflare: clouddomains.CloudflareProxy, WWWRedirect: clouddomains.WWWToRoot, Wildcard: true,
+	})
+
+	encoded, err := json.Marshal(domain)
+	must(t, err)
+	if !strings.Contains(string(encoded), `"zero_downtime":true,"cloudflare":"proxy","www_redirect":"www_to_root","wildcard":true`) {
+		t.Errorf("the JSON lacks the options: %s", encoded)
+	}
+
+	cloud.PreVerify(domain)
+	equal(t, "state", domain.State, clouddomains.StatePreVerified)
+	cloud.Activate(domain)
+	for _, host := range []string{"example.com", "www.example.com", "shop.example.com"} {
+		equal(t, host, resolve(t, client, host).ID, domain.ID)
+	}
+
+	// Options never change, so adding the domain again returns it as it is.
+	again := addWith(t, client, team, "example.com", clouddomains.Options{})
+	equal(t, "domain", again.ID, domain.ID)
+	equal(t, "wildcard", again.Wildcard, true)
+}
+
+func TestUnknownOptionsAreRefused(t *testing.T) {
+	client := newApp(t)
+	team := newTeam(t, client)
+
+	for _, options := range []clouddomains.Options{{Cloudflare: "dns_proxy"}, {WWWRedirect: "www"}} {
+		if _, err := clouddomains.AddWith(client.Context(), team, "portal.example.com", options); err == nil {
+			t.Errorf("%+v was accepted", options)
+		}
+	}
+	client.AssertDatabaseEmpty("cloud_domains")
+}
+
+func TestAWildcardCannotCoverTheApplication(t *testing.T) {
+	client := newApp(t)
+
+	// APP_URL is app.example.net.
+	_, err := clouddomains.AddWith(client.Context(), newTeam(t, client), "example.net", clouddomains.Options{Wildcard: true})
+	expectCode(t, "example.net", err, "reserved_hostname")
+}
+
+func TestAHostNeverFallsBackToAWildcardWhenItsOwnerIsGone(t *testing.T) {
+	queries := 0
+	client := newApp(t, laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.QueryListener = func(_ context.Context, q db.ExecutedQuery) {
+			if strings.Contains(q.SQL, "cloud_domains") {
+				queries++
+			}
+		}
+	}))
+	ctx := client.Context()
+	team, gone := newTeam(t, client), newTeam(t, client)
+	wildcard := addWith(t, client, team, "example.com", clouddomains.Options{Wildcard: true})
+	shop := add(t, client, team, "shop.example.com")
+	must(t, model.Update(ctx, wildcard, db.Values{"state": clouddomains.StateActive}))
+
+	equal(t, "before shop is active", resolve(t, client, "shop.example.com").ID, wildcard.ID)
+	must(t, model.Update(ctx, shop, db.Values{"state": clouddomains.StateActive}))
+	queries = 0
+	equal(t, "exact", resolve(t, client, "shop.example.com").ID, shop.ID)
+	equal(t, "queries", queries, 1)
+
+	must(t, model.Update(ctx, shop, db.Values{"owner_id": strconv.FormatInt(gone.ID, 10)}))
+	must(t, model.Delete(ctx, gone))
+	equal(t, "without an owner", resolve(t, client, "shop.example.com"), nil)
+	equal(t, "another host", resolve(t, client, "other.example.com").ID, wildcard.ID)
+}
+
+func TestTheStatusesOfSeveralNamesBecomeOne(t *testing.T) {
+	verified, pending, failed, disabled := new("verified"), new("pending"), new("failed"), new("disabled")
+
+	for i, test := range []struct{ first, second, want *string }{
+		{verified, verified, verified},
+		{verified, pending, pending},
+		{pending, verified, pending},
+		{verified, nil, nil},
+		{nil, verified, nil},
+		{nil, pending, nil},
+		{pending, nil, pending},
+		{pending, failed, failed},
+		{nil, disabled, disabled},
+		{failed, disabled, failed},
+		{disabled, pending, disabled},
+	} {
+		if got := clouddomains.Combine(test.first, test.second); got != test.want {
+			t.Errorf("case %d: got %q", i, deref(got))
+		}
+	}
+}
+
+func TestADomainThatIsMissingFromTheListKeepsItsRules(t *testing.T) {
+	client := newApp(t)
+	ctx := client.Context()
+	fake := httpclienttest.New(client)
+	fake.Respond("*/environments/*", httpclienttest.JSON(map[string]any{"data": []any{}}))
+	team := newTeam(t, client)
+
+	for answer, test := range map[string]struct {
+		options clouddomains.Options
+		state   clouddomains.State
+		want    clouddomains.State
+	}{
+		"domain-www-pending":      {clouddomains.Options{WWWRedirect: clouddomains.WWWToRoot}, clouddomains.StatePendingDNS, clouddomains.StatePendingDNS},
+		"domain-wildcard-pending": {clouddomains.Options{Wildcard: true}, clouddomains.StatePendingDNS, clouddomains.StatePendingTLS},
+		"domain-pre-verified":     {clouddomains.Options{ZeroDowntime: true}, clouddomains.StatePreVerifying, clouddomains.StatePreVerified},
+	} {
+		domain := addWith(t, client, team, "portal.example.com", test.options)
+		must(t, model.Update(ctx, domain, db.Values{"state": test.state, "cloud_id": answer}))
+		fake.Respond("*/domains/"+answer, cloudAnswer(t, answer))
+
+		must(t, clouddomains.Poll(ctx))
+
+		client.Refresh(domain)
+		equal(t, answer, domain.State, test.want)
+		must(t, model.Delete(ctx, domain))
+	}
+}
+
+func TestALookupThatFindsNothingIsTriedAgain(t *testing.T) {
+	client := newApp(t).FreezeSecond()
+	ctx := client.Context()
+	domain := addWith(t, client, newTeam(t, client), "portal.example.com", clouddomains.Options{Wildcard: true})
+	must(t, model.Update(ctx, domain, db.Values{"state": clouddomains.StateActive, "cloud_id": cloudID(t, "domain-verified")}))
+	events := eventtest.New(client)
+	fake := httpclienttest.New(client)
+	fake.Respond("*/environments/*", cloudAnswer(t, "list-verified"))
+	fake.Respond("*", httpclienttest.Status(404))
+
+	must(t, clouddomains.Poll(ctx))
+
+	fake.AssertSentCount(2)
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateActive)
+	equal(t, "operator error", domain.OperatorError, nil)
+	equal(t, "wait", domain.NextCheckAt.Sub(client.Now()), 5*time.Minute)
+	events.AssertNotDispatched[clouddomains.DomainDeactivated]()
+	events.AssertNotDispatched[clouddomains.DomainNeedsAttention]()
+}
+
+func TestAskingForACheckWorksBeforeTheSwitch(t *testing.T) {
+	for _, test := range []struct {
+		state  clouddomains.State
+		answer string
+		want   clouddomains.State
+	}{
+		{clouddomains.StatePreVerifying, "domain-pre-verified", clouddomains.StatePreVerified},
+		{clouddomains.StatePreVerified, "domain-verified", clouddomains.StateActive},
+	} {
+		t.Run(string(test.state), func(t *testing.T) {
+			client := newApp(t)
+			domain := addWith(t, client, newTeam(t, client), "portal.example.com", clouddomains.Options{ZeroDowntime: true})
+			must(t, model.Update(client.Context(), domain, db.Values{"state": test.state, "cloud_id": "domain-1", "next_check_at": nil}))
+			fake := httpclienttest.New(client).Respond("*", cloudAnswer(t, test.answer))
+
+			must(t, clouddomains.Verify(client.Context(), domain))
+			work(t, client)
+
+			fake.AssertSentCount(1)
+			fake.AssertSent(func(req *httpclienttest.Request) bool { return operation(req) == "verify" })
+			client.Refresh(domain)
+			equal(t, "state", domain.State, test.want)
+		})
+	}
+}
+
+func TestAnOverlapLeavesTheCallersTransactionUsable(t *testing.T) {
+	client := newApp(t).FreezeSecond()
+	first, second := newTeam(t, client), newTeam(t, client)
+	addWith(t, client, first, "example.com", clouddomains.Options{Wildcard: true})
+	created := eventtest.New(client, eventtest.Only(model.Created[clouddomains.Domain]{}))
+
+	must(t, db.Transaction(client.Context(), func(ctx context.Context) error {
+		_, err := clouddomains.Add(ctx, second, "shop.example.com")
+		expectCode(t, "shop.example.com", err, "hostname_unavailable")
+		_, err = clouddomains.Add(ctx, second, "shop.example.org")
+		must(t, err)
+		_, err = clouddomains.Add(ctx, second, "shop.example.org")
+
+		return err
+	}))
+
+	// Each new domain queued its creation, and they share a wake.
+	client.AssertDatabaseCount("cloud_domains", 2).AssertDatabaseCount("jobs", 3)
+	created.AssertDispatchedTimes[model.Created[clouddomains.Domain]](1)
+}
+
+func TestTheUpgradeKeepsDomainsAndThePreviousVersionCanStillAddThem(t *testing.T) {
+	client := laraveltest.New(t, options(), environment)
+	ctx := client.Context()
+	must(t, schema.DropAllTables(ctx))
+	insert := func(hostname string) {
+		t.Helper()
+		must(t, db.Table("cloud_domains").Insert(ctx, db.Values{
+			"id": uuid.NewV7(), "owner_type": "team", "owner_id": "1", "hostname": hostname,
+			"state": "active", "environment_id": "env-1", "attempt": 1,
+			"created_at": client.Now(), "updated_at": client.Now(),
+		}))
+	}
+
+	must(t, migrations.All[0].Run(ctx))
+	insert("before.example.com")
+	must(t, migrations.All[1].Run(ctx))
+	insert("after.example.com")
+
+	domains, err := model.Query[clouddomains.Domain]().Get(ctx)
+	must(t, err)
+	equal(t, "domains", len(domains), 2)
+	for _, domain := range domains {
+		if domain.ZeroDowntime || domain.Cloudflare != clouddomains.CloudflareNone || domain.WWWRedirect != nil || domain.Wildcard {
+			t.Errorf("got %+v", domain)
+		}
+	}
+	client.AssertDatabaseEmpty("cloud_domain_locks")
 }

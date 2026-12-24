@@ -1,0 +1,55 @@
+{
+  "data": {
+    "id": "domain-1",
+    "type": "domains",
+    "attributes": {
+      "name": "portal.example.com",
+      "type": "root",
+      "stage": "origin",
+      "hostname_status": "verified",
+      "ssl_status": "verified",
+      "origin_status": "pending",
+      "redirect": null,
+      "cloudflare_strategy": "none",
+      "downtime": false,
+      "wildcard_enabled": false,
+      "dns_records": {
+        "ssl": [],
+        "pre_verification": {
+          "type": "TXT",
+          "name": "_cf-custom-hostname.portal.example.com",
+          "value": "example-token"
+        },
+        "origin": {
+          "type": "A",
+          "name": "portal.example.com",
+          "value": "203.0.113.10"
+        },
+        "origin_cname": null,
+        "dcv": {
+          "type": "CNAME",
+          "name": "_acme-challenge.portal.example.com",
+          "value": "portal.example.com.dcv.example.net"
+        }
+      },
+      "wildcard": null,
+      "www": null,
+      "action_required": "add_dns_records",
+      "last_verified_at": null,
+      "created_at": "2026-01-01T00:00:00.000000Z"
+    },
+    "relationships": {
+      "environment": {
+        "data": {
+          "type": "environments",
+          "id": "env-1"
+        }
+      }
+    },
+    "links": {
+      "self": {
+        "href": "https://cloud.laravel.com/api/domains/domain-1"
+      }
+    }
+  }
+}

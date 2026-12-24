@@ -2,6 +2,7 @@ package clouddomains
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 	"uuid"
@@ -34,12 +35,13 @@ const (
 
 var (
 	processedStates = []State{StateProvisioning, StateRemoving}
-	polledStates    = []State{StatePendingDNS, StatePendingTLS, StateActive}
+	polledStates    = []State{StatePreVerifying, StatePreVerified, StatePendingDNS, StatePendingTLS, StateActive}
 )
 
 // newEvent makes the event to dispatch once a change commits.
 type newEvent func(domain Domain) any
 
+func preVerified(domain Domain) any    { return DomainPreVerified{Domain: domain} }
 func activated(domain Domain) any      { return DomainActivated{Domain: domain} }
 func deactivated(domain Domain) any    { return DomainDeactivated{Domain: domain} }
 func needsAttention(domain Domain) any { return DomainNeedsAttention{Domain: domain} }
@@ -245,10 +247,12 @@ func (c *CloudDomains) poll(ctx context.Context) error {
 		domain := &domains[i]
 		if list.Action != cloud.OK {
 			err = c.postpone(ctx, domain, list)
-		} else if found := list.FindByID(*domain.CloudID); found != nil {
-			err = c.apply(ctx, domain, *found)
-		} else {
+		} else if found := list.FindByID(*domain.CloudID); found == nil {
 			err = c.confirmMissing(ctx, domain)
+		} else if domain.State == StatePreVerifying || domain.WWWRedirect != nil || domain.Wildcard {
+			err = c.lookUp(ctx, domain)
+		} else {
+			err = c.apply(ctx, domain, *found)
 		}
 		if err != nil {
 			return err
@@ -297,10 +301,14 @@ func (c *CloudDomains) provision(ctx context.Context, domain *Domain) error {
 	}
 
 	if created := result.Domain(); created != nil {
+		state := StatePendingDNS
+		if domain.ZeroDowntime {
+			state = StatePreVerifying
+		}
 		if updated, err := c.update(ctx, domain, db.Values{
-			"state":             StatePendingDNS,
+			"state":             state,
 			"cloud_id":          created.ID,
-			"dns_records":       dnsRecords(created.Records),
+			"dns_records":       dnsRecords(everyName(domain, *created).Records, !domain.ZeroDowntime),
 			"create_refused_at": nil,
 			"operator_error":    nil,
 			"next_check_at":     date.Now(ctx),
@@ -399,7 +407,13 @@ func (c *CloudDomains) create(ctx context.Context, domain *Domain) (cloud.Result
 	}
 
 	key := domain.ID.String() + "-" + strconv.Itoa(domain.Attempt)
-	result := c.cloud.Create(ctx, domain.EnvironmentID, domain.Hostname, key)
+	result := c.cloud.Create(ctx, domain.EnvironmentID, cloud.NewDomain{
+		Hostname:     domain.Hostname,
+		ZeroDowntime: domain.ZeroDowntime,
+		Cloudflare:   string(domain.Cloudflare),
+		WWWRedirect:  (*string)(domain.WWWRedirect),
+		Wildcard:     domain.Wildcard,
+	}, key)
 
 	switch result.Action {
 	case cloud.Find:
@@ -461,6 +475,18 @@ func (c *CloudDomains) deleteFromCloud(ctx context.Context, domain *Domain) (boo
 	return false, c.postpone(ctx, domain, result)
 }
 
+// lookUp gets a domain that is in the list, because the list has neither its
+// stage nor the statuses of its other names. If the domain isn't found, the two
+// answers disagree and confirm nothing.
+func (c *CloudDomains) lookUp(ctx context.Context, domain *Domain) error {
+	result := c.cloud.Get(ctx, *domain.CloudID)
+	if found := result.Domain(); found != nil {
+		return c.apply(ctx, domain, *found)
+	}
+
+	return c.postpone(ctx, domain, result)
+}
+
 // confirmMissing gets a domain that is missing from the list, because pages can
 // shift between requests.
 func (c *CloudDomains) confirmMissing(ctx context.Context, domain *Domain) error {
@@ -499,17 +525,26 @@ func (c *CloudDomains) markAsGone(ctx context.Context, domain *Domain) error {
 // apply records what Laravel Cloud says about a domain.
 func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Domain) error {
 	now := date.Now(ctx)
-	state, reason := stateFor(found.HostnameStatus, found.SSLStatus, found.OriginStatus)
+	host := everyName(domain, found)
+	state, reason := stateFor(host.HostnameStatus, host.SSLStatus, host.OriginStatus)
+	if domain.preVerification() && state != StateActive && state != StateNeedsAttention {
+		state = domain.State
+		if state == StatePreVerifying && found.Stage == "origin" && is(host.SSLStatus, "verified") {
+			state = StatePreVerified
+		}
+	}
 
 	changes := db.Values{
-		"hostname_status": found.HostnameStatus,
-		"ssl_status":      found.SSLStatus,
-		"origin_status":   found.OriginStatus,
+		"hostname_status": host.HostnameStatus,
+		"ssl_status":      host.SSLStatus,
+		"origin_status":   host.OriginStatus,
 		"operator_error":  nil,
 		"checked_at":      now,
 	}
-	if found.Records != nil {
-		changes["dns_records"] = dnsRecords(found.Records)
+	if host.Records != nil {
+		// Nobody should switch their DNS before the domain is pre-verified.
+		tooEarly := domain.State == StatePreVerifying && state != StatePreVerified && state != StateActive
+		changes["dns_records"] = dnsRecords(host.Records, !tooEarly)
 	}
 
 	var announce newEvent
@@ -540,27 +575,71 @@ func (c *CloudDomains) apply(ctx context.Context, domain *Domain, found cloud.Do
 		announce = needsAttention
 	default:
 		changes["next_check_at"] = nextPendingCheck(domain, now)
+		if state == StatePreVerified && domain.State != StatePreVerified {
+			announce = preVerified
+		}
 	}
 	_, err := c.update(ctx, domain, changes, announce)
 
 	return err
 }
 
-func dnsRecords(records []cloud.Record) DNSRecords {
-	converted := make(DNSRecords, len(records))
-	for i, record := range records {
-		converted[i] = DNSRecord(record)
+// everyName combines what Laravel Cloud says about each name that the domain
+// asked for. A name that is missing from the answer has no statuses, so it isn't
+// verified.
+func everyName(domain *Domain, found cloud.Domain) cloud.Host {
+	all := found.Host
+	add := func(name cloud.Host) {
+		all.HostnameStatus = combine(all.HostnameStatus, name.HostnameStatus)
+		all.SSLStatus = combine(all.SSLStatus, name.SSLStatus)
+		all.OriginStatus = combine(all.OriginStatus, name.OriginStatus)
+		if all.Records != nil {
+			all.Records = slices.Concat(all.Records, name.Records)
+		}
+	}
+	if domain.WWWRedirect != nil {
+		add(found.WWW)
+	}
+	if domain.Wildcard {
+		add(found.Wildcard)
+	}
+
+	return all
+}
+
+// combine returns the status that matters most, and the first one if both
+// matter as much.
+func combine(first, second *string) *string {
+	if stopped(first) || !stopped(second) && !is(first, "verified") {
+		return first
+	}
+
+	return second
+}
+
+// dnsRecords lists every record once, because the names of a domain can share
+// one.
+func dnsRecords(records []cloud.Record, withOrigin bool) DNSRecords {
+	converted := DNSRecords{}
+	for _, record := range records {
+		repeated := slices.ContainsFunc(converted, func(r DNSRecord) bool {
+			return r.Type == record.Type && r.Name == record.Name && r.Value == record.Value
+		})
+		if !repeated && (withOrigin || record.Purpose != "origin") {
+			converted = append(converted, DNSRecord(record))
+		}
 	}
 
 	return converted
 }
 
+func is(status *string, value string) bool { return status != nil && *status == value }
+
+func stopped(status *string) bool { return is(status, "failed") || is(status, "disabled") }
+
 // stateFor decides the state that a set of provider statuses leads to. Values
 // we don't know never activate a domain.
 func stateFor(hostname, ssl, origin *string) (State, *Reason) {
-	is := func(status *string, value string) bool { return status != nil && *status == value }
-	stopped := func(status *string) bool { return is(status, "failed") || is(status, "disabled") }
-
 	switch {
 	case is(hostname, "verified") && is(ssl, "verified") && is(origin, "verified"):
 		return StateActive, nil

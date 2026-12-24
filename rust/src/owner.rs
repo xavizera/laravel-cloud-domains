@@ -4,9 +4,9 @@ use laravel::db::{self, Builder};
 use laravel::model::Model;
 use serde::de::DeserializeOwned;
 
-use crate::hostname;
+use crate::hostname::{self, parent};
 use crate::lifecycle::{CLOUD_HOSTS, CloudDomains};
-use crate::{AddDomainError, Domain, State};
+use crate::{AddDomainError, Domain, DomainOptions, State};
 
 /// A model that owns domains. Implement it with an empty block: `impl HasCustomDomains for Team {}`.
 ///
@@ -20,12 +20,27 @@ pub trait HasCustomDomains: Model {
     ///
     /// Fails with [`AddDomainError::Hostname`] if the owner can't have the hostname.
     fn add_custom_domain(&self, hostname: &str) -> impl Future<Output = Result<Domain, AddDomainError>> + Send {
+        self.add_custom_domain_with(hostname, DomainOptions::default())
+    }
+
+    /// Adds a hostname as [`add_custom_domain`](Self::add_custom_domain) does, with options. They
+    /// can't change afterwards: if this owner already has the domain, it keeps the ones it has.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`AddDomainError::Hostname`] if the owner can't have the hostname, or another name
+    /// that the options cover.
+    fn add_custom_domain_with(
+        &self,
+        hostname: &str,
+        options: DomainOptions,
+    ) -> impl Future<Output = Result<Domain, AddDomainError>> + Send {
         let owner_id = key(self);
 
         async move {
             CloudDomains::resolve()
                 .await?
-                .add(Self::META.morph, &owner_id, hostname)
+                .add(Self::META.morph, &owner_id, hostname, options)
                 .await
         }
     }
@@ -38,8 +53,9 @@ pub trait HasCustomDomains: Model {
     }
 }
 
-/// Returns the active domain for a request's host along with its owner, or `None` if there is no
-/// such domain, its owner is gone, or its owner is another kind of model. It reads only the
+/// Returns the active or pre-verified domain for a request's host along with its owner, or `None` if
+/// there is no such domain, its owner is gone, or its owner is another kind of model. The host may
+/// also be the domain's `www.` name or a subdomain, if the domain covers them. It reads only the
 /// database, and skips even that for `*.laravel.cloud`.
 pub async fn resolve<T: HasCustomDomains>(hostname: &str) -> laravel::Result<Option<(Domain, T)>> {
     // The other reserved hostnames still need the query, because a customer may have connected one
@@ -47,12 +63,19 @@ pub async fn resolve<T: HasCustomDomains>(hostname: &str) -> laravel::Result<Opt
     let Ok(hostname) = hostname::parse(hostname, &[CLOUD_HOSTS.to_owned()]) else {
         return Ok(None);
     };
-    let Some(domain) = Domain::query()
-        .filter(Domain::hostname.eq(hostname))
-        .filter(Domain::state.eq(State::Active))
-        .first()
-        .await?
-    else {
+    let domains = Domain::query()
+        .filter(Domain::hostname.is_in([Some(hostname.as_str()), parent(&hostname)].into_iter().flatten()))
+        .filter(Domain::state.is_in([State::Active, State::PreVerified]))
+        .get()
+        .await?;
+    let exact = domains.iter().find(|domain| domain.hostname == hostname);
+    let covering = || {
+        domains
+            .iter()
+            .find(|domain| domain.wildcard || domain.www_name().as_ref() == Some(&hostname))
+    };
+    // If the owner of this one is gone, the other may belong to somebody else.
+    let Some(domain) = exact.or_else(covering).cloned() else {
         return Ok(None);
     };
 

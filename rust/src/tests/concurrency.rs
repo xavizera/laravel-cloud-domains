@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use laravel::db;
 use laravel::event;
@@ -12,11 +13,13 @@ use tokio::runtime::Handle;
 use tokio::sync::Barrier;
 use tokio::task::{JoinSet, block_in_place};
 
-use super::{add, cloud_answer, configure, database_url, fixture, new_team, test_app, work};
+use super::{
+    PLAIN, Team, WILDCARD, WITH_WWW, add, cloud_answer, configure, database_url, fixture, new_team, test_app, work,
+};
 use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainNeedsOperator};
 use crate::lifecycle::CloudDomains;
 use crate::testing::FakeCloud;
-use crate::{Domain, HostnameError, OperatorError, Reason, State};
+use crate::{Domain, HasCustomDomains, HostnameError, OperatorError, Reason, State};
 
 /// Runs a change in the middle of a request, as another worker would.
 fn meanwhile(change: impl Future<Output = laravel::Result<()>>) {
@@ -369,6 +372,10 @@ async fn parallel_work_stays_correct() -> laravel::Result<()> {
     for _ in 0..5 {
         parallel_owners_get_a_hostname_only_once(&app).await?;
         parallel_requests_make_one_domain_per_owner(&app).await?;
+        only_one_of_two_overlapping_domains_is_added(&app).await?;
+        parallel_owners_get_different_hostnames(&app).await?;
+        an_add_inside_a_transaction_sees_other_changes(&app).await?;
+        adding_a_wildcard_does_not_block_unrelated_domains(&app).await?;
         parallel_workers_make_one_attempt(&app).await?;
         a_removal_inside_a_transaction_sees_other_changes(&app).await?;
     }
@@ -385,6 +392,20 @@ async fn reset(app: &Application) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Makes a team for each worker.
+async fn reset_with_teams(app: &Application) -> laravel::Result<Vec<Team>> {
+    app.scope(async || {
+        reset(app).await?;
+        let mut teams = Vec::new();
+        for _ in 0..WORKERS {
+            teams.push(new_team().await?);
+        }
+
+        Ok(teams)
+    })
+    .await
+}
+
 /// Counts the jobs that create a domain, and the wakes.
 async fn queued_jobs() -> laravel::Result<[u64; 2]> {
     let jobs = |name: &str| db::table("jobs").filter(db::col("payload").like(format!("%{name}%")));
@@ -396,16 +417,7 @@ async fn queued_jobs() -> laravel::Result<[u64; 2]> {
 }
 
 async fn parallel_owners_get_a_hostname_only_once(app: &Application) -> laravel::Result<()> {
-    let mut teams = Vec::new();
-    app.scope(async || {
-        reset(app).await?;
-        for _ in 0..WORKERS {
-            teams.push(new_team().await?);
-        }
-
-        Ok::<_, laravel::Error>(())
-    })
-    .await?;
+    let teams = reset_with_teams(app).await?;
 
     let results = parallel(app, |worker| {
         let team = teams[worker].clone();
@@ -424,6 +436,122 @@ async fn parallel_owners_get_a_hostname_only_once(app: &Application) -> laravel:
     assert_eq!(app.scope(queued_jobs).await?, [1, 1]);
 
     Ok(())
+}
+
+/// Adds a pair of hostnames that overlap, each for half of the workers.
+async fn only_one_of_two_overlapping_domains_is_added(app: &Application) -> laravel::Result<()> {
+    for pair in [
+        [("example.com", WILDCARD), ("shop.example.com", PLAIN)],
+        [("example.com", WILDCARD), ("a.b.example.com", WILDCARD)],
+        [("example.com", WITH_WWW), ("www.example.com", PLAIN)],
+    ] {
+        let teams = reset_with_teams(app).await?;
+
+        let results = parallel(app, |worker| {
+            let team = teams[worker].clone();
+            let (hostname, options) = pair[worker % 2];
+
+            async move { Ok(team.add_custom_domain_with(hostname, options).await?) }
+        })
+        .await;
+
+        let added = results.iter().filter(|result| result.is_ok()).count();
+        assert_eq!(added, 1, "{pair:?}");
+        for error in results.into_iter().filter_map(Result::err) {
+            assert_eq!(error.downcast_ref(), Some(&HostnameError::Unavailable), "{error:?}");
+        }
+        app.assert_database_count("cloud_domains", 1).await;
+        assert_eq!(app.scope(queued_jobs).await?, [1, 1]);
+    }
+
+    Ok(())
+}
+
+/// The locking reads of an add also lock the gaps between rows on MySQL and MariaDB. That must not
+/// make unrelated adds fail.
+async fn parallel_owners_get_different_hostnames(app: &Application) -> laravel::Result<()> {
+    let teams = reset_with_teams(app).await?;
+
+    for round in 0..3 {
+        for result in parallel(app, |worker| {
+            let team = teams[worker].clone();
+            let hostname = format!("portal.example-{round}-{worker}.com");
+            let options = [WILDCARD, PLAIN, WITH_WWW][worker % 3];
+
+            async move { Ok(team.add_custom_domain_with(&hostname, options).await?) }
+        })
+        .await
+        {
+            result?;
+        }
+    }
+    app.assert_database_count("cloud_domains", 3 * WORKERS as u64).await;
+
+    Ok(())
+}
+
+/// Another owner adds a wildcard after the caller's transaction took its snapshot. MariaDB fails the
+/// transaction, so that the application tries it again.
+async fn an_add_inside_a_transaction_sees_other_changes(app: &Application) -> laravel::Result<()> {
+    let teams = reset_with_teams(app).await?;
+
+    app.scope(async || {
+        let added = db::transaction(async |_| {
+            assert_eq!(Domain::query().count().await?, 0);
+            let (other_app, other) = (app.clone(), teams[0].clone());
+            tokio::spawn(async move {
+                other_app
+                    .scope(async move || other.add_custom_domain_with("example.com", WILDCARD).await)
+                    .await
+            })
+            .await??;
+
+            Ok(teams[1].add_custom_domain("shop.example.com").await?)
+        })
+        .await;
+
+        let error = added.expect_err("the wildcard covers it");
+        if database_url().starts_with("mariadb") {
+            assert!(error.to_string().contains("Record has changed"), "{error:?}");
+        } else {
+            assert_eq!(error.downcast_ref(), Some(&HostnameError::Unavailable), "{error:?}");
+        }
+        assert_eq!(Domain::query().count().await?, 1);
+
+        Ok(())
+    })
+    .await
+}
+
+/// The search below a wildcard reads every hostname. It must not lock the rows that jobs change.
+async fn adding_a_wildcard_does_not_block_unrelated_domains(app: &Application) -> laravel::Result<()> {
+    if database_url().starts_with("mariadb") {
+        // MariaDB reads the rows, not only the index, when it repeats a prepared statement.
+        return Ok(());
+    }
+
+    let teams = reset_with_teams(app).await?;
+
+    app.scope(async || {
+        let mut domain = teams[0].add_custom_domain("portal.example.com").await?;
+
+        db::transaction(async |_| {
+            teams[1].add_custom_domain_with("example.org", WILDCARD).await?;
+            let (other_app, mut other) = (app.clone(), domain.clone());
+            let change = tokio::spawn(async move { other_app.scope(async move || other.remove().await).await });
+
+            tokio::time::timeout(Duration::from_secs(5), change)
+                .await
+                .expect("the change doesn't wait for the transaction")?
+        })
+        .await?;
+
+        domain.refresh().await?;
+        assert_eq!(domain.state, State::Removing);
+
+        Ok(())
+    })
+    .await
 }
 
 async fn parallel_requests_make_one_domain_per_owner(app: &Application) -> laravel::Result<()> {

@@ -6,8 +6,11 @@ use Illuminate\Http\Client\Factory;
 use Xavizera\CloudDomains\Cloud\Action;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\Cloud\CloudDomain;
+use Xavizera\CloudDomains\Cloud\CloudName;
 use Xavizera\CloudDomains\Cloud\Result;
 use Xavizera\CloudDomains\DnsRecord;
+use Xavizera\CloudDomains\DomainOptions;
+use Xavizera\CloudDomains\Enums\Cloudflare;
 
 /**
  * Laravel Cloud, in memory.
@@ -29,13 +32,13 @@ final class FakeCloudClient extends CloudClient
         parent::__construct(new Factory, 'fake');
     }
 
-    public function create(string $environment, string $hostname, string $idempotencyKey): Result
+    public function create(string $environment, string $hostname, DomainOptions $options, string $idempotencyKey): Result
     {
         if (! isset($this->keys[$idempotencyKey])) {
             $id = 'fake-'.(++$this->created);
 
             $this->keys[$idempotencyKey] = $id;
-            $this->put($id, $hostname, 'pending');
+            $this->put($id, $hostname, $options, $options->zeroDowntime ? 'pre_verification' : 'origin', ['pending', 'pending', 'pending']);
         }
 
         return new Result(Action::Ok, [$this->domains[$this->keys[$idempotencyKey]]]);
@@ -65,10 +68,47 @@ final class FakeCloudClient extends CloudClient
         return new Result(Action::Ok);
     }
 
-    public function put(string $id, string $hostname, string $status): void
+    /**
+     * Every name that the domain covers gets the same statuses.
+     *
+     * @param  array{string, string, string}  $statuses  Those of the hostname, the certificate and the origin.
+     */
+    public function put(string $id, string $hostname, DomainOptions $options, string $stage, array $statuses): void
     {
-        $this->domains[$id] = new CloudDomain($id, $hostname, $status, $status, $status, [
-            new DnsRecord('A', $hostname, '203.0.113.10', 'origin'),
-        ]);
+        $covered = fn (string $name): CloudName => new CloudName($statuses, self::records($name, $options));
+
+        $this->domains[$id] = new CloudDomain(
+            $id,
+            $hostname,
+            $covered($hostname),
+            $options->wwwRedirect !== null ? $covered('www.'.$hostname) : null,
+            $options->wildcard ? $covered('*.'.$hostname) : null,
+            $stage,
+        );
+    }
+
+    /**
+     * @return list<DnsRecord>
+     */
+    private static function records(string $name, DomainOptions $options): array
+    {
+        // A wildcard shares these records with its hostname.
+        $base = str_starts_with($name, '*.') ? substr($name, 2) : $name;
+        $isProxied = $options->cloudflare === Cloudflare::Proxy;
+        $records = [];
+
+        if ($options->zeroDowntime && ! $isProxied) {
+            $records[] = new DnsRecord('TXT', '_cf-custom-hostname.'.$base, 'fake-token', 'ownership');
+        }
+
+        if ($options->zeroDowntime || $options->wildcard || $isProxied) {
+            $records[] = new DnsRecord('CNAME', '_acme-challenge.'.$base, $base.'.dcv.example.net', 'certificate');
+        }
+
+        $records[] = $options->cloudflare === Cloudflare::None
+            ? new DnsRecord('A', $name, '203.0.113.10', 'origin')
+            : new DnsRecord('CNAME', $name, 'target.example.net', 'origin');
+
+        return $records;
     }
 }

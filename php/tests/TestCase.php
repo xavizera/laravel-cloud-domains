@@ -9,6 +9,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Orchestra\Testbench\TestCase as Orchestra;
 use Xavizera\CloudDomains\CloudDomainsServiceProvider;
+use Xavizera\CloudDomains\DomainOptions;
+use Xavizera\CloudDomains\Enums\Cloudflare;
+use Xavizera\CloudDomains\Enums\WwwRedirect;
 use Xavizera\CloudDomains\Tests\Fixtures\Team;
 
 abstract class TestCase extends Orchestra
@@ -20,7 +23,9 @@ abstract class TestCase extends Orchestra
         // Real commits, because the package relies on row locks and after-commit events.
         Schema::dropAllTables();
 
-        (require __DIR__.'/../database/migrations/2026_01_01_000000_create_cloud_domains_table.php')->up();
+        foreach ((array) glob(__DIR__.'/../database/migrations/*.php') as $migration) {
+            (require $migration)->up();
+        }
 
         Schema::create('teams', function (Blueprint $table) {
             $table->id();
@@ -89,6 +94,19 @@ abstract class TestCase extends Orchestra
             ->pluck('available_at')
             ->map(fn ($time) => Carbon::createFromTimestamp($time)->toTimeString())
             ->all();
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    protected static function domainOptions(array $options): DomainOptions
+    {
+        return new DomainOptions(
+            zeroDowntime: $options['zero_downtime'] ?? false,
+            cloudflare: Cloudflare::from($options['cloudflare'] ?? 'none'),
+            wwwRedirect: isset($options['www_redirect']) ? WwwRedirect::from($options['www_redirect']) : null,
+            wildcard: $options['wildcard'] ?? false,
+        );
     }
 
     /**

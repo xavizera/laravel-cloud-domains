@@ -98,6 +98,8 @@ async fn status(domains: Inject<CloudDomains>, console: &mut Console) -> laravel
 const fn name(state: State) -> &'static str {
     match state {
         State::Provisioning => "Provisioning",
+        State::PreVerifying => "Pre verifying",
+        State::PreVerified => "Pre verified",
         State::PendingDns => "Pending dns",
         State::PendingTls => "Pending tls",
         State::Active => "Active",

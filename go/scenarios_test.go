@@ -3,7 +3,6 @@ package clouddomains_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"slices"
 	"strconv"
@@ -28,7 +27,10 @@ type claim struct {
 }
 
 type step struct {
-	Add    *struct{ Owner, Hostname, As, Error string }
+	Add *struct {
+		Owner, Hostname, As, Error string
+		Options                    domainOptions
+	}
 	Cloud  map[string][]any
 	Sync   bool
 	Work   bool
@@ -41,6 +43,7 @@ type step struct {
 	Expect      *struct {
 		Claims     map[string]*claim
 		Statuses   map[string][3]*string
+		Records    map[string][]string
 		ResolvesTo map[string]*string `json:"resolves_to"`
 		Events     []string
 		Requests   []string
@@ -73,6 +76,7 @@ func TestScenarios(t *testing.T) {
 			s := &scenario{T: t, responses: map[string][]any{}, keys: map[string]bool{}, claims: map[string]uuid.UUID{}}
 			s.client = newApp(t, laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 				options.Listeners = []laravel.Listener{
+					listen[clouddomains.DomainPreVerified](s, "DomainPreVerified"),
 					listen[clouddomains.DomainActivated](s, "DomainActivated"),
 					listen[clouddomains.DomainDeactivated](s, "DomainDeactivated"),
 					listen[clouddomains.DomainNeedsAttention](s, "DomainNeedsAttention"),
@@ -181,16 +185,8 @@ func (s *scenario) add(next step) {
 	team, _, err := model.FirstOrCreate[Team](ctx, db.Values{"id": id}, nil)
 	must(s.T, err)
 
-	domain, err := clouddomains.Add(ctx, &team, next.Add.Hostname)
-	want := map[string]error{
-		"":                     nil,
-		"hostname_unavailable": clouddomains.ErrHostnameUnavailable,
-		"invalid_hostname":     clouddomains.ErrInvalidHostname,
-		"reserved_hostname":    clouddomains.ErrReservedHostname,
-	}[next.Add.Error]
-	if !errors.Is(err, want) || (err == nil) != (next.Add.Error == "") {
-		s.Fatalf("got error %v, want %q", err, next.Add.Error)
-	}
+	domain, err := clouddomains.AddWith(ctx, &team, next.Add.Hostname, next.Add.Options.options())
+	expectCode(s.T, next.Add.Hostname, err, next.Add.Error)
 	if err == nil && next.Add.As != "" {
 		s.claims[next.Add.As] = domain.ID
 	}
@@ -229,6 +225,18 @@ func (s *scenario) expect(next step) {
 		got := [3]*string{domain.HostnameStatus, domain.SSLStatus, domain.OriginStatus}
 		if !reflect.DeepEqual(got, statuses) {
 			s.Errorf("claim %s: got statuses %v, want %v", name, texts(got), texts(statuses))
+		}
+	}
+
+	for name, purposes := range want.Records {
+		domain, err := model.Find[clouddomains.Domain](ctx, s.claims[name])
+		must(s.T, err)
+		got := []string{}
+		for _, record := range domain.DNSRecords {
+			got = append(got, record.Purpose)
+		}
+		if !slices.Equal(got, purposes) {
+			s.Errorf("claim %s: got records %v, want %v", name, got, purposes)
 		}
 	}
 

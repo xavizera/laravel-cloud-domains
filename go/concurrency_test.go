@@ -3,9 +3,12 @@ package clouddomains_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/eventtest"
@@ -236,6 +239,125 @@ func TestARemovalInsideATransactionSeesOtherChanges(t *testing.T) {
 	equal(t, "state", domain.State, clouddomains.StateRemoving)
 }
 
+func TestParallelOwnersCannotAddDomainsThatOverlap(t *testing.T) {
+	client := newSharedApp(t)
+	wildcard := clouddomains.Options{Wildcard: true}
+	redirect := clouddomains.Options{WWWRedirect: clouddomains.RootToWWW}
+
+	for name, test := range map[string]struct {
+		hostnames [2]string
+		options   clouddomains.Options
+	}{
+		"a wildcard and a hostname below it": {[2]string{"%d.example.com", "a.b.%d.example.com"}, wildcard},
+		"a redirect and its www name":        {[2]string{"%d.example.org", "www.%d.example.org"}, redirect},
+	} {
+		t.Run(name, func(t *testing.T) {
+			teams := [workers]*Team{}
+			for i := range teams {
+				teams[i] = newTeam(t, client)
+			}
+
+			for round := range 10 {
+				var added [2]atomic.Int32
+				parallel(func(worker int) {
+					// Half of the owners want the one, and half of them the other.
+					kind, options := worker%2, clouddomains.Options{}
+					if kind == 0 {
+						options = test.options
+					}
+					_, err := clouddomains.AddWith(client.Context(), teams[worker], fmt.Sprintf(test.hostnames[kind], round), options)
+					if err == nil {
+						added[kind].Add(1)
+					} else if !errors.Is(err, clouddomains.ErrHostnameUnavailable) {
+						t.Error(err)
+					}
+				})
+				equal(t, "added", added[0].Load()+added[1].Load(), 1)
+			}
+		})
+	}
+}
+
+// On MySQL and MariaDB, the read for overlaps also locks the gaps between rows,
+// so these would deadlock if adds didn't take turns.
+func TestParallelOwnersCanAddUnrelatedDomains(t *testing.T) {
+	client := newSharedApp(t)
+	const owners = 24
+	teams := [owners]*Team{}
+	for i := range teams {
+		teams[i] = newTeam(t, client)
+	}
+
+	const rounds = 5
+	for round := range rounds {
+		parallelWith(owners, func(worker int) {
+			options := clouddomains.Options{Wildcard: worker%3 == 0}
+			hostname := fmt.Sprintf("zone-%d-%d.example", worker, round)
+			if worker%3 == 1 {
+				hostname = "shop." + hostname
+			}
+			if _, err := clouddomains.AddWith(client.Context(), teams[worker], hostname, options); err != nil {
+				t.Errorf("%s: %v", hostname, err)
+			}
+		})
+	}
+
+	client.AssertDatabaseCount("cloud_domains", rounds*owners)
+}
+
+// The search below a wildcard reads every hostname. It must not lock the rows
+// that jobs change.
+func TestAddingAWildcardDoesNotBlockUnrelatedDomains(t *testing.T) {
+	client := newSharedApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	team := newTeam(t, client)
+
+	must(t, db.Transaction(ctx, func(tx context.Context) error {
+		if _, err := clouddomains.AddWith(tx, team, "example.org", clouddomains.Options{Wildcard: true}); err != nil {
+			return err
+		}
+
+		// This uses another connection, and would wait for the transaction.
+		short, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, err := model.Query[clouddomains.Domain]().WhereEq("id", domain.ID).Update(short, db.Values{"state": clouddomains.StateRemoving})
+
+		return err
+	}))
+
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateRemoving)
+}
+
+// On MySQL, a transaction keeps reading rows as they were when it started. The
+// check for overlaps has to see a newer domain anyway.
+func TestAddingInsideATransactionSeesOtherDomains(t *testing.T) {
+	client := newSharedApp(t)
+	ctx := client.Context()
+	first, second := newTeam(t, client), newTeam(t, client)
+
+	must(t, db.Transaction(ctx, func(tx context.Context) error {
+		if strings.HasPrefix(databaseURL(), "mariadb") {
+			// MariaDB can refuse to lock a changed row. MySQL never does.
+			if _, err := db.Exec(tx, "set session innodb_snapshot_isolation = off"); err != nil {
+				return err
+			}
+		}
+		if _, err := model.Query[clouddomains.Domain]().Count(tx); err != nil {
+			return err
+		}
+		addWith(t, client, first, "example.com", clouddomains.Options{Wildcard: true})
+
+		_, err := clouddomains.Add(tx, second, "shop.example.com")
+		expectCode(t, "shop.example.com", err, "hostname_unavailable")
+
+		return nil
+	}))
+
+	client.AssertDatabaseCount("cloud_domains", 1)
+}
+
 // newSharedApp commits for real, so that several connections see each other's
 // changes. It drops every table in the test database.
 func newSharedApp(t *testing.T) *laraveltest.Client {
@@ -250,7 +372,9 @@ func newSharedApp(t *testing.T) *laraveltest.Client {
 	return client
 }
 
-func parallel(run func(worker int)) {
+func parallel(run func(worker int)) { parallelWith(workers, run) }
+
+func parallelWith(workers int, run func(worker int)) {
 	start := make(chan struct{})
 	var group sync.WaitGroup
 	for worker := range workers {

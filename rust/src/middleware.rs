@@ -7,7 +7,7 @@ use laravel::http::{Middleware, Next, Request, Response};
 
 use crate::{Domain, HasCustomDomains, resolve};
 
-/// Middleware that finds the active domain for the request's host, and its owner of type `T`. Read
+/// Middleware that finds the domain that serves the request's host, and its owner of type `T`. Read
 /// them with [`CustomDomain`]. It never blocks a request by itself.
 pub struct ResolveCustomDomain<T>(PhantomData<fn() -> T>);
 

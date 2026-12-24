@@ -29,8 +29,8 @@ trait HasCustomDomains
      * @throws Exceptions\InvalidHostname
      * @throws Exceptions\HostnameUnavailable
      */
-    public function addCustomDomain(string $hostname): Domain
+    public function addCustomDomain(string $hostname, ?DomainOptions $options = null): Domain
     {
-        return app(DomainManager::class)->add($this, $hostname);
+        return app(DomainManager::class)->add($this, $hostname, $options);
     }
 }

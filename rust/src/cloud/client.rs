@@ -6,6 +6,7 @@ use laravel::time::fmt::rfc2822;
 use serde_json::{Value, json};
 
 use super::{Action, CloudDomain, Outcome};
+use crate::{Cloudflare, DomainOptions};
 
 const BASE_URL: &str = "https://cloud.laravel.com/api";
 const MAX_PAGES: u32 = 100;
@@ -36,18 +37,28 @@ impl Client {
         }
     }
 
-    pub(crate) async fn create(&self, environment: &str, hostname: &str, idempotency_key: &str) -> Outcome {
+    pub(crate) async fn create(
+        &self,
+        environment: &str,
+        hostname: &str,
+        options: DomainOptions,
+        idempotency_key: &str,
+    ) -> Outcome {
         let request = self
             .api()
             .url_parameters([("environment", environment)])
             .header("Idempotency-Key", idempotency_key)
             .json(json!({
                 "name": hostname,
-                "www_redirect": null,
-                "wildcard_enabled": false,
-                "allow_downtime": true,
-                "cloudflare_strategy": "none",
-                "verification_method": "real_time",
+                "www_redirect": options.www_redirect,
+                "wildcard_enabled": options.wildcard,
+                "allow_downtime": !options.zero_downtime,
+                "cloudflare_strategy": match options.cloudflare {
+                    Cloudflare::None => "none",
+                    Cloudflare::Dns => "dns",
+                    Cloudflare::Proxy => "dns_proxy",
+                },
+                "verification_method": if options.zero_downtime { "pre_verification" } else { "real_time" },
             }))
             .post("/environments/{environment}/domains");
 

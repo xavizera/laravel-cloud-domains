@@ -14,16 +14,20 @@
 package clouddomains
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
+	"uuid"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/model"
 	"go.laravel.com/schedule"
 
@@ -79,6 +83,9 @@ type CloudDomains struct {
 
 // cloudHosts can never be a customer's domain.
 const cloudHosts = "*.laravel.cloud"
+
+// claimAttempts is how often to try adding a domain when it deadlocks.
+const claimAttempts = 3
 
 // New returns the package. Each configure function changes the settings that
 // the package read from the environment.
@@ -149,12 +156,25 @@ func Add[T any, P interface {
 	*T
 	Owner
 }](ctx context.Context, owner P, hostname string) (*Domain, error) {
+	return AddWith(ctx, owner, hostname, Options{})
+}
+
+// AddWith is [Add] with options. If the owner already has the domain, it
+// returns that one as it is, even if its options differ.
+//
+// It also returns ErrInvalidHostname, ErrReservedHostname, or
+// ErrHostnameUnavailable if the options would connect a name that the owner
+// can't have.
+func AddWith[T any, P interface {
+	*T
+	Owner
+}](ctx context.Context, owner P, hostname string, options Options) (*Domain, error) {
 	ownerType, ownerID := identify((*T)(owner))
 	if ownerID == "" {
 		return nil, errors.New("clouddomains: save the owner before you add a domain")
 	}
 
-	return From(ctx).add(ctx, ownerType, ownerID, hostname)
+	return From(ctx).add(ctx, ownerType, ownerID, hostname, options)
 }
 
 // For returns a query of an owner's domains:
@@ -179,9 +199,11 @@ func identify[T any](owner *T) (ownerType, ownerID string) {
 	return model.MorphName[T](), fmt.Sprint(key)
 }
 
-// Resolve returns the active domain for a request's host with its Owner loaded,
-// or nil if there is none. It reads only the database, and not even that for
-// *.laravel.cloud.
+// Resolve returns the active or pre-verified domain for a request's host with
+// its Owner loaded, or nil if there is none. A domain with a WWWRedirect also
+// matches www. before its hostname, and a Wildcard the names one label below
+// it, unless they have a domain of their own. It reads only the database, and
+// not even that for *.laravel.cloud.
 func Resolve(ctx context.Context, hostname string) (*Domain, error) {
 	// The other reserved hostnames still need the query, because one may have
 	// connected before it was reserved.
@@ -190,22 +212,32 @@ func Resolve(ctx context.Context, hostname string) (*Domain, error) {
 		return nil, nil
 	}
 
-	domain, err := model.Query[Domain]().
+	_, parent, _ := strings.Cut(hostname, ".")
+	domains, err := model.Query[Domain]().
 		With("owner").
-		WhereEq("hostname", hostname).
-		WhereEq("state", StateActive).
-		First(ctx)
-	if db.IsNotFound(err) {
-		return nil, nil
-	}
+		WhereIn("hostname", []string{hostname, parent}).
+		WhereIn("state", []State{StateActive, StatePreVerified}).
+		Get(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if domain.Owner == nil {
-		return nil, nil
+
+	for _, matches := range []func(Domain) bool{
+		func(d Domain) bool { return d.Hostname == hostname },
+		func(d Domain) bool { return d.www() == hostname },
+		func(d Domain) bool { return d.Hostname == parent && d.Wildcard },
+	} {
+		if i := slices.IndexFunc(domains, matches); i >= 0 {
+			if domains[i].Owner == nil {
+				// The next match may belong to somebody else.
+				return nil, nil
+			}
+
+			return &domains[i], nil
+		}
 	}
 
-	return &domain, nil
+	return nil, nil
 }
 
 // Verify queues a check of the domain, for when the customer asks for one. If
@@ -235,37 +267,120 @@ func (c *CloudDomains) configured() error {
 	return missingSettings(strings.Join(missing, " and "))
 }
 
-func (c *CloudDomains) add(ctx context.Context, ownerType, ownerID, hostname string) (*Domain, error) {
+func (c *CloudDomains) add(ctx context.Context, ownerType, ownerID, hostname string, options Options) (*Domain, error) {
 	hostname, err := parseHostname(hostname, c.reserved)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkOptions(hostname, options, c.reserved); err != nil {
 		return nil, err
 	}
 	if err := c.configured(); err != nil {
 		return nil, err
 	}
 
+	added := Domain{
+		ID:           uuid.NewV7(),
+		OwnerType:    ownerType,
+		OwnerID:      ownerID,
+		Hostname:     hostname,
+		ZeroDowntime: options.ZeroDowntime,
+		Cloudflare:   cmp.Or(options.Cloudflare, CloudflareNone),
+		Wildcard:     options.Wildcard,
+	}
+	if options.WWWRedirect != "" {
+		added.WWWRedirect = &options.WWWRedirect
+	}
+
+	var domain Domain
+	if err := db.TransactionWithAttempts(ctx, claimAttempts, func(ctx context.Context) error {
+		var err error
+		domain, err = c.claim(ctx, added)
+
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if domain.ID != added.ID {
+		// The owner already had it.
+		return &domain, nil
+	}
+
+	if err := c.dispatch(ctx, processDomain{DomainID: domain.ID.String()}); err != nil {
+		return &domain, err
+	}
+
+	return &domain, c.wakeFor(ctx, *domain.NextCheckAt)
+}
+
+// claim stores a domain, unless another one overlaps with it. It returns the
+// one that the owner already has instead, if any. An error has to roll back
+// ctx's transaction.
+func (c *CloudDomains) claim(ctx context.Context, added Domain) (Domain, error) {
+	// Adds take turns, because a unique index can't see an overlap. The upsert
+	// locks the row whether or not it exists. Inserting it only if it's missing
+	// would take a weaker lock on some databases, and could deadlock.
+	if _, err := db.Table("cloud_domain_locks").Upsert(ctx, []db.Values{{"name": "add"}}, []string{"name"}, []string{"name"}); err != nil {
+		return Domain{}, err
+	}
+
+	// A hostname that exists keeps its row. This locks it too, so that a removal
+	// can't delete it before the read below.
 	now := date.Now(ctx)
-	domain, created, err := model.FirstOrCreate[Domain](ctx, db.Values{"hostname": hostname}, db.Values{
-		"owner_type":     ownerType,
-		"owner_id":       ownerID,
+	if _, err := db.Table("cloud_domains").Upsert(ctx, []db.Values{{
+		"id":             added.ID,
+		"owner_type":     added.OwnerType,
+		"owner_id":       added.OwnerID,
+		"hostname":       added.Hostname,
+		"zero_downtime":  added.ZeroDowntime,
+		"cloudflare":     added.Cloudflare,
+		"www_redirect":   added.WWWRedirect,
+		"wildcard":       added.Wildcard,
 		"state":          StateProvisioning,
 		"environment_id": c.config.Environment,
 		"attempt":        1,
 		"next_check_at":  now,
-	})
-	if err != nil {
-		return nil, err
+		"created_at":     now,
+		"updated_at":     now,
+	}}, []string{"hostname"}, []string{"hostname"}); err != nil {
+		return Domain{}, err
 	}
-	if created {
-		if err := c.dispatch(ctx, processDomain{DomainID: domain.ID.String()}); err != nil {
-			return &domain, err
+
+	// These reads have to lock, because a database may otherwise answer from a
+	// snapshot that is older than our turn. MySQL and MariaDB lock all that the
+	// first one reads, so it needs only the index, and leaves the rows to jobs.
+	names := append(parentsOf(added.Hostname), added.Hostname)
+	if added.WWWRedirect != nil {
+		names = append(names, added.www())
+	}
+	query := db.Table("cloud_domains").SharedLock().WhereIn("hostname", names)
+	if added.Wildcard {
+		query = query.OrWhere("hostname", "like", "%."+added.Hostname)
+	}
+	ids, err := query.Pluck[uuid.UUID](ctx, "id")
+	if err != nil {
+		return Domain{}, err
+	}
+	claims, err := model.Query[Domain]().SharedLock().WhereIn("id", ids).Get(ctx)
+	if err != nil {
+		return Domain{}, err
+	}
+
+	i := slices.IndexFunc(claims, func(d Domain) bool { return d.Hostname == added.Hostname })
+	if i < 0 {
+		return Domain{}, errors.New("clouddomains: the database didn't return the domain that was just added")
+	}
+	domain := claims[i]
+	if domain.ID != added.ID {
+		if domain.OwnerType != added.OwnerType || domain.OwnerID != added.OwnerID || domain.State == StateRemoving {
+			return Domain{}, ErrHostnameUnavailable
 		}
 
-		return &domain, c.wakeFor(ctx, now)
+		return domain, nil
 	}
-	if domain.OwnerType != ownerType || domain.OwnerID != ownerID || domain.State == StateRemoving {
-		return nil, ErrHostnameUnavailable
+	if slices.ContainsFunc(claims, func(d Domain) bool { return d.ID != domain.ID && domain.overlaps(&d) }) {
+		return Domain{}, ErrHostnameUnavailable
 	}
 
-	return &domain, nil
+	return domain, event.Dispatch(ctx, model.Created[Domain]{Model: domain})
 }

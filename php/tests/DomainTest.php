@@ -12,26 +12,34 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\ServiceProvider;
+use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\Attributes\TestWith;
 use Xavizera\CloudDomains\Cloud\Action;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\CloudDomains;
+use Xavizera\CloudDomains\CloudDomainsServiceProvider;
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
+use Xavizera\CloudDomains\DomainOptions;
+use Xavizera\CloudDomains\Enums\Cloudflare;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Enums\OperatorError;
+use Xavizera\CloudDomains\Enums\WwwRedirect;
 use Xavizera\CloudDomains\Events\DomainActivated;
 use Xavizera\CloudDomains\Events\DomainDeactivated;
 use Xavizera\CloudDomains\Events\DomainNeedsOperator;
+use Xavizera\CloudDomains\Events\DomainPreVerified;
 use Xavizera\CloudDomains\Events\DomainRemoved;
 use Xavizera\CloudDomains\Exceptions\HostnameUnavailable;
 use Xavizera\CloudDomains\Exceptions\InvalidHostname;
 use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 use Xavizera\CloudDomains\Http\Middleware\ResolveCustomDomain;
 use Xavizera\CloudDomains\Jobs\WakeDomains;
+use Xavizera\CloudDomains\Tests\Fixtures\Account;
 
 final class DomainTest extends TestCase
 {
@@ -186,25 +194,33 @@ final class DomainTest extends TestCase
         }
     }
 
+    /**
+     * @return iterable<string, array{array<string, mixed>, array<string, mixed>}>
+     */
+    public static function requests(): iterable
+    {
+        foreach (self::fixture('options.json')['requests'] as $case) {
+            yield (string) json_encode($case['options']) => [$case['options'], $case['body']];
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     * @param  array<string, mixed>  $body
+     */
     #[Test]
-    public function the_create_request_matches_the_specification(): void
+    #[DataProvider('requests')]
+    public function the_create_request_matches_the_specification(array $options, array $body): void
     {
         Http::fake(['*' => Http::response(self::fixture('cloud/domain-pending.json'))]);
 
-        $this->app->make(CloudClient::class)->create('env-1', 'portal.example.com', 'claim-1');
+        $this->app->make(CloudClient::class)->create('env-1', 'portal.example.com', self::domainOptions($options), 'claim-1');
 
-        Http::assertSent(function (Request $request) {
+        Http::assertSent(function (Request $request) use ($body) {
             $this->assertSame('https://cloud.laravel.com/api/environments/env-1/domains', $request->url());
             $this->assertSame(['claim-1'], $request->header('Idempotency-Key'));
             $this->assertSame(['Bearer secret-api-token'], $request->header('Authorization'));
-            $this->assertSame([
-                'name' => 'portal.example.com',
-                'www_redirect' => null,
-                'wildcard_enabled' => false,
-                'allow_downtime' => true,
-                'cloudflare_strategy' => 'none',
-                'verification_method' => 'real_time',
-            ], $request->data());
+            $this->assertSame($body, $request->data());
 
             return true;
         });
@@ -219,7 +235,7 @@ final class DomainTest extends TestCase
         $client = $this->app->make(CloudClient::class);
 
         $this->assertSame(Action::Retry, $client->list('env-1')->action);
-        $this->assertSame(Action::Retry, $client->create('env-1', 'portal.example.com', 'key')->action);
+        $this->assertSame(Action::Retry, $client->create('env-1', 'portal.example.com', new DomainOptions, 'key')->action);
     }
 
     /**
@@ -545,6 +561,161 @@ final class DomainTest extends TestCase
         $fake->finishRemoval($domain);
 
         $this->assertEquals($second->id, $second->addCustomDomain('portal.example.com')->owner_id);
+    }
+
+    #[Test]
+    public function owners_of_another_kind_with_the_same_key_stay_apart(): void
+    {
+        $team = $this->team();
+        $account = Account::query()->findOrFail($team->id);
+        $team->addCustomDomain('example.com', new DomainOptions(wildcard: true));
+
+        $this->assertUnavailable(fn () => $account->addCustomDomain('example.com'));
+        $this->assertUnavailable(fn () => $account->addCustomDomain('shop.example.com'));
+        $this->assertSame(0, $account->customDomains()->count());
+    }
+
+    #[Test]
+    public function every_migration_is_published_only_once(): void
+    {
+        $published = [];
+
+        foreach (array_keys(ServiceProvider::pathsToPublish(CloudDomainsServiceProvider::class)) as $path) {
+            array_push($published, ...(is_dir($path) ? (array) glob($path.'/*.php') : [$path]));
+        }
+
+        $names = array_values(array_filter(array_map(basename(...), $published), fn (string $name) => $name !== 'cloud-domains.php'));
+
+        $this->assertSame(array_map(basename(...), (array) glob(__DIR__.'/../database/migrations/*.php')), $names);
+    }
+
+    #[Test]
+    public function domains_that_overlap_are_refused(): void
+    {
+        foreach (self::fixture('options.json')['overlaps'] as $case) {
+            foreach (['same_owner', 'other_owner'] as $who) {
+                Domain::query()->delete();
+                $first = $this->team();
+                $first->addCustomDomain($case['existing']['hostname'], self::domainOptions($case['existing']['options']));
+
+                $error = null;
+
+                try {
+                    ($who === 'same_owner' ? $first : $this->team())
+                        ->addCustomDomain($case['added']['hostname'], self::domainOptions($case['added']['options']));
+                } catch (HostnameUnavailable) {
+                    $error = 'hostname_unavailable';
+                }
+
+                $this->assertSame($case[$who], $error, $who.': '.json_encode($case));
+                $this->assertSame($error === null ? 2 : 1, Domain::query()->count());
+            }
+        }
+    }
+
+    #[Test]
+    public function a_host_resolves_to_the_closest_domain_that_covers_it(): void
+    {
+        $fake = CloudDomains::fake();
+
+        foreach (self::fixture('options.json')['resolving'] as $case) {
+            Domain::query()->delete();
+            $team = $this->team();
+
+            foreach ($case['claims'] as $claim) {
+                $fake->activate($team->addCustomDomain($claim['hostname'], self::domainOptions($claim['options'])));
+            }
+
+            foreach ($case['matches'] as $host => $hostname) {
+                $this->assertSame($hostname, CloudDomains::resolve($host)?->hostname, $host.': '.json_encode($case['claims']));
+            }
+        }
+    }
+
+    #[Test]
+    public function a_wildcard_never_replaces_an_exact_domain_whose_owner_is_gone(): void
+    {
+        $fake = CloudDomains::fake();
+        [$wildcard, $exact] = [$this->team(), $this->team()];
+
+        // Both belong to one owner when they are added, as the rules require.
+        $fake->activate($wildcard->addCustomDomain('example.com', new DomainOptions(wildcard: true)));
+        $domain = $fake->activate($wildcard->addCustomDomain('shop.example.com'));
+        $domain->update(['owner_id' => $exact->id]);
+        $exact->delete();
+
+        $this->assertNull(CloudDomains::resolve('shop.example.com'));
+        $this->assertTrue(CloudDomains::resolve('other.example.com')?->owner->is($wildcard));
+    }
+
+    #[Test]
+    public function a_zero_downtime_domain_resolves_once_it_is_pre_verified(): void
+    {
+        $fake = CloudDomains::fake();
+        Event::fake([DomainPreVerified::class, DomainActivated::class, DomainDeactivated::class]);
+
+        $domain = $fake->provision($this->team()->addCustomDomain('portal.example.com', new DomainOptions(zeroDowntime: true)));
+
+        $this->assertSame(DomainState::PreVerifying, $domain->state);
+        $this->assertSame(['ownership', 'certificate'], array_column($domain->dnsRecords(), 'purpose'));
+        $this->assertNull(CloudDomains::resolve('portal.example.com'));
+
+        $fake->preVerify($domain);
+
+        $this->assertSame(DomainState::PreVerified, $domain->state);
+        $this->assertContains('origin', array_column($domain->dnsRecords(), 'purpose'));
+        $this->assertTrue(CloudDomains::resolve('portal.example.com')?->is($domain));
+        Event::assertDispatchedTimes(DomainPreVerified::class, 1);
+
+        $domain->remove();
+
+        $this->assertNull(CloudDomains::resolve('portal.example.com'));
+        Event::assertNotDispatched(DomainActivated::class);
+        Event::assertNotDispatched(DomainDeactivated::class);
+    }
+
+    #[Test]
+    public function the_fake_supports_every_option(): void
+    {
+        $fake = CloudDomains::fake();
+        $options = new DomainOptions(true, Cloudflare::Proxy, WwwRedirect::RootToWww, true);
+        $domain = $this->team()->addCustomDomain('portal.example.com', $options);
+
+        $this->assertSame(DomainState::PreVerified, $fake->preVerify($domain)->state);
+        $this->assertTrue($fake->activate($domain)->isActive());
+        $this->assertSame(
+            ['_acme-challenge.portal.example.com', 'portal.example.com', '_acme-challenge.www.portal.example.com', 'www.portal.example.com', '*.portal.example.com'],
+            array_column($domain->dnsRecords(), 'name'),
+        );
+
+        $this->expectException(InvalidArgumentException::class);
+        $fake->preVerify($this->team()->addCustomDomain('example.org'));
+    }
+
+    #[Test]
+    public function asking_for_a_check_works_before_the_switch(): void
+    {
+        $domain = $this->team()->addCustomDomain('portal.example.com', new DomainOptions(zeroDowntime: true));
+        $domain->update(['state' => DomainState::PreVerifying, 'cloud_id' => 'domain-1', 'next_check_at' => null]);
+        DB::table('jobs')->delete();
+
+        Http::fake(['*/domains/domain-1/verify' => Http::response(self::fixture('cloud/domain-pre-verified.json'))]);
+        $domain->verify();
+        $this->artisan('queue:work', ['--once' => true]);
+
+        $this->assertSame(DomainState::PreVerified, $domain->refresh()->state);
+    }
+
+    #[Test]
+    public function adding_a_domain_again_keeps_its_options(): void
+    {
+        $team = $this->team();
+        $domain = $team->addCustomDomain('portal.example.com', new DomainOptions(wildcard: true));
+
+        $again = $team->addCustomDomain('portal.example.com');
+
+        $this->assertTrue($again->is($domain));
+        $this->assertTrue($again->wildcard);
     }
 
     #[Test]

@@ -6,9 +6,11 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Support\Carbon;
+use Xavizera\CloudDomains\Enums\Cloudflare;
 use Xavizera\CloudDomains\Enums\DomainReason;
 use Xavizera\CloudDomains\Enums\DomainState;
 use Xavizera\CloudDomains\Enums\OperatorError;
+use Xavizera\CloudDomains\Enums\WwwRedirect;
 
 /**
  * A hostname that belongs to one owner.
@@ -17,6 +19,10 @@ use Xavizera\CloudDomains\Enums\OperatorError;
  * @property string $owner_type
  * @property int|string $owner_id
  * @property string $hostname
+ * @property bool $zero_downtime
+ * @property Cloudflare $cloudflare
+ * @property WwwRedirect|null $www_redirect
+ * @property bool $wildcard
  * @property DomainState $state
  * @property DomainReason|null $reason
  * @property OperatorError|null $operator_error
@@ -73,7 +79,7 @@ class Domain extends Model
     }
 
     /**
-     * Determine if the domain may serve its owner.
+     * Determine if the domain is fully connected. A pre-verified domain resolves too, before that.
      */
     public function isActive(): bool
     {
@@ -96,9 +102,21 @@ class Domain extends Model
         app(DomainLifecycle::class)->requestRemoval($this);
     }
 
+    /**
+     * @internal
+     */
+    public function options(): DomainOptions
+    {
+        return new DomainOptions($this->zero_downtime, $this->cloudflare, $this->www_redirect, $this->wildcard);
+    }
+
     protected function casts(): array
     {
         return [
+            'zero_downtime' => 'boolean',
+            'cloudflare' => Cloudflare::class,
+            'www_redirect' => WwwRedirect::class,
+            'wildcard' => 'boolean',
             'state' => DomainState::class,
             'reason' => DomainReason::class,
             'operator_error' => OperatorError::class,

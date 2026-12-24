@@ -4,6 +4,11 @@ import "uuid"
 
 // Listeners receive these events after the change commits, once per change.
 type (
+	// DomainPreVerified means that a zero downtime domain is verified and
+	// resolves. Ask the customer to publish its origin records now, which are
+	// in Domain.DNSRecords from here on.
+	DomainPreVerified struct{ Domain Domain }
+
 	// DomainActivated means that a domain is ready to serve its owner.
 	DomainActivated struct{ Domain Domain }
 

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,14 +11,18 @@ use laravel::model::{create, update};
 use laravel::routing::Params;
 use laravel::testing::prelude::*;
 use laravel::time::{Timestamp, ToSpan};
+use serde::Deserialize;
 
-use super::{Account, SECRET, Site, Team, add, at, configure, new_team, resolved_owner, test_app, wakes, work};
-use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsOperator, DomainRemoved};
+use super::{
+    Account, PLAIN, SECRET, Site, Team, WILDCARD, WITH_WWW, ZERO_DOWNTIME, add, at, cloud_answer, configure, fixture,
+    new_team, resolved_owner, test_app, wakes, work,
+};
+use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsOperator, DomainPreVerified, DomainRemoved};
 use crate::lifecycle::{CloudDomains, wake_for, wake_time};
 use crate::testing::FakeCloud;
 use crate::{
-    AddDomainError, CloudDomainsConfig, CustomDomain, Domain, HasCustomDomains, HostnameError, NotConfigured,
-    OperatorError, Reason, ResolveCustomDomain, State, resolve,
+    AddDomainError, CloudDomainsConfig, Cloudflare, CustomDomain, Domain, DomainOptions, HasCustomDomains,
+    HostnameError, NotConfigured, OperatorError, Reason, ResolveCustomDomain, State, WwwRedirect, resolve,
 };
 
 /// Converts the error first, as `?` does in a handler.
@@ -116,6 +121,12 @@ async fn owners_of_another_kind_with_the_same_key_stay_apart(app: Application) -
         Some(HostnameError::Unavailable)
     );
 
+    team.add_custom_domain_with("example.org", WILDCARD).await?;
+    assert_eq!(
+        hostname_error(account.add_custom_domain("shop.example.org").await),
+        Some(HostnameError::Unavailable)
+    );
+
     Ok(())
 }
 
@@ -166,6 +177,19 @@ async fn reserved_and_invalid_hostnames_are_refused(app: Application) -> laravel
             hostname_error(team.add_custom_domain(hostname).await),
             Some(error),
             "{hostname}"
+        );
+    }
+    for (hostname, options, error) in [
+        // The host of `APP_URL` is app.example.net.
+        ("example.net", WILDCARD, HostnameError::Reserved),
+        ("saas.example", WILDCARD, HostnameError::Reserved),
+        ("saas.example", WITH_WWW, HostnameError::Reserved),
+        ("www.example.com", WITH_WWW, HostnameError::Invalid),
+    ] {
+        assert_eq!(
+            hostname_error(team.add_custom_domain_with(hostname, options).await),
+            Some(error),
+            "{hostname}, {options:?}"
         );
     }
     app.assert_database_empty("cloud_domains").await;
@@ -219,6 +243,341 @@ async fn the_first_owner_to_add_a_hostname_holds_it_until_removal(app: Applicati
 
     cloud.finish_removal(&domain).await;
     assert_eq!(add(&second).await?.owner_id, second.id.to_string());
+
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct Claim {
+    hostname: String,
+    options: DomainOptions,
+}
+
+#[laravel::test(app = test_app)]
+async fn overlapping_domains_are_refused(_app: Application) -> laravel::Result<()> {
+    #[derive(Deserialize)]
+    struct File {
+        overlaps: Vec<Case>,
+    }
+    #[derive(Debug, Deserialize)]
+    struct Case {
+        existing: Claim,
+        added: Claim,
+        same_owner: Option<String>,
+        other_owner: Option<String>,
+    }
+    let Some(file) = fixture::<File>("options.json") else {
+        return Ok(());
+    };
+    let (first, second) = (new_team().await?, new_team().await?);
+
+    assert!(!file.overlaps.is_empty());
+    for case in file.overlaps {
+        for (team, expected) in [(&first, &case.same_owner), (&second, &case.other_owner)] {
+            let existing = &case.existing;
+            first
+                .add_custom_domain_with(&existing.hostname, existing.options)
+                .await?;
+
+            let added = team
+                .add_custom_domain_with(&case.added.hostname, case.added.options)
+                .await;
+
+            let expected = expected.as_deref().map(|code| {
+                assert_eq!(code, "hostname_unavailable");
+
+                HostnameError::Unavailable
+            });
+            assert_eq!(hostname_error(added), expected, "team {} in {case:?}", team.id);
+            db::table("cloud_domains").delete().await?;
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_host_resolves_to_the_domain_that_covers_it(app: Application) -> laravel::Result<()> {
+    #[derive(Deserialize)]
+    struct File {
+        resolving: Vec<Case>,
+    }
+    #[derive(Deserialize)]
+    struct Case {
+        claims: Vec<Claim>,
+        matches: BTreeMap<String, Option<String>>,
+    }
+    let Some(file) = fixture::<File>("options.json") else {
+        return Ok(());
+    };
+    let cloud = FakeCloud::new(&app);
+    // Every claim in the file has the same owner.
+    let team = new_team().await?;
+
+    assert!(!file.resolving.is_empty());
+    for case in file.resolving {
+        for claim in &case.claims {
+            let mut domain = team.add_custom_domain_with(&claim.hostname, claim.options).await?;
+            cloud.activate(&mut domain).await;
+        }
+
+        for (host, expected) in case.matches {
+            let found = resolve::<Team>(&host).await?.map(|(domain, _)| domain.hostname);
+            assert_eq!(found, expected, "{host} with {:?}", case.claims);
+        }
+        db::table("cloud_domains").delete().await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_host_never_falls_back_to_a_wildcard_when_its_own_domain_has_no_owner(
+    app: Application,
+) -> laravel::Result<()> {
+    let cloud = FakeCloud::new(&app);
+    let (team, gone) = (new_team().await?, new_team().await?);
+    let mut wildcard = team.add_custom_domain_with("example.com", WILDCARD).await?;
+    let mut exact = team.add_custom_domain("shop.example.com").await?;
+    cloud.activate(&mut wildcard).await;
+    cloud.activate(&mut exact).await;
+
+    let queries = count_queries();
+    assert_eq!(resolved_owner("other.example.com").await?, Some(team.id));
+    // One for the domain, and one for its owner.
+    assert_eq!(queries.load(Ordering::SeqCst), 2);
+
+    update!(exact { owner_type: "website" }).await?;
+    assert_eq!(resolved_owner("shop.example.com").await?, None);
+
+    update!(exact {
+        owner_type: "team",
+        owner_id: gone.id.to_string()
+    })
+    .await?;
+    assert_eq!(resolved_owner("shop.example.com").await?, Some(gone.id));
+    gone.delete().await?;
+    assert_eq!(resolved_owner("shop.example.com").await?, None);
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_zero_downtime_domain_resolves_before_the_switch(app: Application) -> laravel::Result<()> {
+    let cloud = FakeCloud::new(&app);
+    let events = event::fake();
+    let team = new_team().await?;
+    let mut domain = team.add_custom_domain_with("portal.example.com", ZERO_DOWNTIME).await?;
+    let purposes = |domain: &Domain| -> Vec<String> {
+        domain
+            .dns_records()
+            .iter()
+            .map(|record| record.purpose.clone())
+            .collect()
+    };
+
+    cloud.provision(&mut domain).await;
+    assert_eq!(domain.state, State::PreVerifying);
+    assert_eq!(purposes(&domain), ["ownership", "certificate"]);
+    assert_eq!(resolved_owner("portal.example.com").await?, None);
+
+    // Asking for a check changes nothing until Laravel Cloud says so.
+    domain.verify().await?;
+    work(&app).await;
+    domain.refresh().await?;
+    assert_eq!(domain.state, State::PreVerifying);
+    assert_eq!(purposes(&domain), ["ownership", "certificate"]);
+
+    cloud.pre_verify(&mut domain).await;
+    assert_eq!(domain.state, State::PreVerified);
+    assert!(!domain.is_active());
+    assert_eq!(purposes(&domain), ["ownership", "certificate", "origin"]);
+    assert_eq!(resolved_owner("portal.example.com").await?, Some(team.id));
+
+    domain.verify().await?;
+    work(&app).await;
+    cloud.pre_verify(&mut domain).await;
+    assert_eq!(domain.state, State::PreVerified);
+    events.assert_dispatched_times::<DomainPreVerified>(1);
+    events.assert_not_dispatched::<DomainActivated>();
+
+    cloud.activate(&mut domain).await;
+    assert!(domain.is_active());
+    events.assert_dispatched_times::<DomainActivated>(1);
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_pre_verified_domain_that_ends_was_never_active(app: Application) -> laravel::Result<()> {
+    let cloud = FakeCloud::new(&app);
+    let events = event::fake();
+    let team = new_team().await?;
+    let mut failed = team.add_custom_domain_with("a.example.com", ZERO_DOWNTIME).await?;
+    let mut removed = team.add_custom_domain_with("b.example.com", ZERO_DOWNTIME).await?;
+    let mut early = team.add_custom_domain_with("c.example.com", ZERO_DOWNTIME).await?;
+    cloud.pre_verify(&mut failed).await;
+    cloud.pre_verify(&mut removed).await;
+
+    cloud.fail(&mut failed).await;
+    assert_eq!(failed.reason, Some(Reason::SetupFailed));
+    assert!(failed.dns_records().iter().any(|record| record.purpose == "origin"));
+    removed.remove().await?;
+    cloud.finish_removal(&removed).await;
+    // This one isn't ready for the switch, so it still leaves out the origin records.
+    cloud.fail(&mut early).await;
+    assert_eq!(early.state, State::NeedsAttention);
+    assert!(early.dns_records().iter().all(|record| record.purpose != "origin"));
+
+    events.assert_dispatched_times::<DomainRemoved>(1);
+    events.assert_not_dispatched::<DomainDeactivated>();
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn the_fake_supports_every_option(app: Application) -> laravel::Result<()> {
+    let cloud = FakeCloud::new(&app);
+    let team = new_team().await?;
+
+    for (index, options) in [
+        PLAIN,
+        WILDCARD,
+        WITH_WWW,
+        ZERO_DOWNTIME,
+        DomainOptions {
+            zero_downtime: true,
+            cloudflare: Cloudflare::Proxy,
+            www_redirect: Some(WwwRedirect::RootToWww),
+            wildcard: true,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hostname = format!("site-{index}.example.com");
+        let mut domain = team.add_custom_domain_with(&hostname, options).await?;
+        if options.zero_downtime {
+            cloud.pre_verify(&mut domain).await;
+            assert_eq!(domain.state, State::PreVerified, "{options:?}");
+        }
+
+        cloud.activate(&mut domain).await;
+        assert!(domain.is_active(), "{options:?}");
+        assert_eq!(domain.options(), options);
+        for (label, covered) in [
+            ("www", options.www_redirect.is_some() || options.wildcard),
+            ("shop", options.wildcard),
+        ] {
+            let found = resolved_owner(&format!("{label}.{hostname}")).await?;
+            assert_eq!(found.is_some(), covered, "{label} with {options:?}");
+        }
+        let origins = domain
+            .dns_records()
+            .iter()
+            .filter(|record| record.purpose == "origin")
+            .count();
+        let names = 1 + usize::from(options.www_redirect.is_some()) + usize::from(options.wildcard);
+        assert_eq!(origins, names, "{options:?}");
+
+        cloud.fail(&mut domain).await;
+        assert_eq!(domain.reason, Some(Reason::NotReady), "{options:?}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_repeated_create_sends_the_same_options(app: Application) -> laravel::Result<()> {
+    let options = DomainOptions {
+        zero_downtime: true,
+        cloudflare: Cloudflare::Proxy,
+        ..WILDCARD
+    };
+    let http = client::fake().with("*", 500);
+    let team = new_team().await?;
+    let mut domain = team.add_custom_domain_with("portal.example.com", options).await?;
+
+    // Adding it again doesn't change the options.
+    let same = team.add_custom_domain_with("portal.example.com", WITH_WWW).await?;
+    assert_eq!((same.id, same.options()), (domain.id, options));
+
+    work(&app).await;
+    domain.refresh().await?;
+    CloudDomains::resolve().await?.process(&mut domain).await?;
+
+    let sent = http.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].data(), sent[1].data());
+    assert_eq!(sent[0].header("idempotency-key"), sent[1].header("idempotency-key"));
+    assert_eq!(sent[0].data()["cloudflare_strategy"], "dns_proxy");
+    assert_eq!(sent[0].data()["www_redirect"], serde_json::Value::Null);
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_domain_that_the_list_misses_still_needs_every_name(_app: Application) -> laravel::Result<()> {
+    if fixture::<serde_json::Value>("options.json").is_none() {
+        return Ok(());
+    }
+    let team = new_team().await?;
+    let mut domain = team.add_custom_domain_with("portal.example.com", WITH_WWW).await?;
+    update!(domain {
+        state: State::PendingDns,
+        cloud_id: "domain-1".to_owned()
+    })
+    .await?;
+    let _http = client::fake()
+        .with("*/domains/domain-1", cloud_answer("domain-www-pending"))
+        .with("*", json!({ "data": [] }));
+
+    CloudDomains::resolve().await?.poll().await?;
+
+    domain.refresh().await?;
+    assert_eq!(domain.state, State::PendingDns);
+    assert_eq!(domain.hostname_status.as_deref(), Some("pending"));
+    assert_eq!(domain.dns_records().len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_row_from_the_previous_version_has_no_options(_app: Application) -> laravel::Result<()> {
+    let id = laravel::str::Uuid::max();
+    db::table("cloud_domains")
+        .insert(db::values! {
+            id: id,
+            owner_type: "team",
+            owner_id: "1",
+            hostname: "portal.example.com",
+            state: State::Provisioning,
+            environment_id: "env-1",
+            created_at: laravel::now(),
+            updated_at: laravel::now(),
+        })
+        .await?;
+
+    assert_eq!(Domain::find_or_fail(id).await?.options(), DomainOptions::default());
+
+    Ok(())
+}
+
+#[laravel::test(app = test_app)]
+async fn a_refused_overlap_does_not_break_the_callers_transaction(app: Application) -> laravel::Result<()> {
+    let (first, second) = (new_team().await?, new_team().await?);
+    first.add_custom_domain_with("example.com", WILDCARD).await?;
+
+    db::transaction(async |_| {
+        let refused = second.add_custom_domain("shop.example.com").await;
+        assert_eq!(hostname_error(refused), Some(HostnameError::Unavailable));
+        second.add_custom_domain("shop.example.org").await?;
+
+        Ok(())
+    })
+    .await?;
+
+    app.assert_database_count("cloud_domains", 2).await;
 
     Ok(())
 }
@@ -308,6 +667,10 @@ async fn secrets_stay_out_of_jobs_and_json(_app: Application) -> laravel::Result
         assert!(!json.contains(hidden), "the JSON shows {hidden}: {json}");
     }
     assert!(json.contains(r#""dns_records":null"#), "{json}");
+    assert!(
+        json.contains(r#""zero_downtime":false,"cloudflare":"none","www_redirect":null,"wildcard":false"#),
+        "{json}"
+    );
 
     Ok(())
 }

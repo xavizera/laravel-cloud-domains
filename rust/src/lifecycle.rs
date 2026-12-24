@@ -7,18 +7,21 @@ use std::time::Duration;
 
 use laravel::config::Config;
 use laravel::container::Inject;
-use laravel::db::{self, Builder, Json};
+use laravel::db::{self, Builder, Json, any, values};
 use laravel::http::client::reqwest::Url;
 use laravel::model::{FoundOrCreated, create};
 use laravel::queue::{self, Job, PendingDispatch};
 use laravel::time::Timestamp;
 
-use crate::cloud::{Action, Client, Cloud, CloudDomain, Outcome};
+use crate::cloud::{Action, Client, Cloud, CloudDomain, Outcome, is_failure};
 use crate::domain::DomainUpdate;
-use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainNeedsOperator, DomainRemoved};
+use crate::events::{
+    DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainNeedsOperator, DomainPreVerified, DomainRemoved,
+};
 use crate::jobs::{PollDomains, ProcessDomain, RefreshDomain, WakeDomains};
 use crate::{
-    AddDomainError, CloudDomainsConfig, Domain, HostnameError, NotConfigured, OperatorError, Reason, State, hostname,
+    AddDomainError, CloudDomainsConfig, DnsRecord, Domain, DomainOptions, HostnameError, NotConfigured, OperatorError,
+    Reason, State, hostname,
 };
 
 const MINUTE: Duration = Duration::from_mins(1);
@@ -37,7 +40,13 @@ const MAX_DELAY: Duration = Duration::from_mins(15);
 /// The states that wait for this package.
 const PROCESSED: [State; 2] = [State::Provisioning, State::Removing];
 /// The states that wait for Laravel Cloud.
-const POLLED: [State; 3] = [State::PendingDns, State::PendingTls, State::Active];
+const POLLED: [State; 5] = [
+    State::PreVerifying,
+    State::PreVerified,
+    State::PendingDns,
+    State::PendingTls,
+    State::Active,
+];
 
 /// Hosts that can never be a customer's domain.
 pub(crate) const CLOUD_HOSTS: &str = "*.laravel.cloud";
@@ -53,6 +62,7 @@ pub(crate) struct CloudDomains {
 #[derive(Clone, Copy)]
 enum Announce {
     Nothing,
+    PreVerified,
     Activated,
     Deactivated,
     NeedsAttention,
@@ -66,6 +76,7 @@ impl Announce {
 
         match self {
             Self::Nothing => Ok(()),
+            Self::PreVerified => DomainPreVerified { domain }.dispatch().await,
             Self::Activated => DomainActivated { domain }.dispatch().await,
             Self::Deactivated => DomainDeactivated { domain }.dispatch().await,
             Self::NeedsAttention => DomainNeedsAttention { domain }.dispatch().await,
@@ -106,17 +117,40 @@ impl CloudDomains {
         laravel::resolve().await
     }
 
-    pub(crate) async fn add(&self, owner_type: &str, owner_id: &str, hostname: &str) -> Result<Domain, AddDomainError> {
-        let hostname = hostname::parse(hostname, &self.reserved)?;
+    pub(crate) async fn add(
+        &self,
+        owner_type: &str,
+        owner_id: &str,
+        hostname: &str,
+        options: DomainOptions,
+    ) -> Result<Domain, AddDomainError> {
+        let hostname = hostname::parse_with(hostname, options, &self.reserved)?;
         self.configured()?;
 
-        // Parallel requests for one hostname can deadlock on its unique index.
         let domain = db::transaction_with_attempts(3, async |_| {
+            lock_adds().await?;
+            let existing = Domain::query()
+                .filter(Domain::hostname.eq(hostname.as_str()))
+                .lock_for_update()
+                .first()
+                .await?;
+            if let Some(existing) = existing {
+                return Ok(FoundOrCreated::Found(existing));
+            }
+            if overlaps(owner_type, owner_id, &hostname, options).await? {
+                return Err(HostnameError::Unavailable.into());
+            }
+
+            // The previous version of this package adds domains without the lock.
             Domain::first_or_create(
                 Domain::hostname.eq(hostname.as_str()),
                 create!(Domain {
                     owner_type,
                     owner_id,
+                    zero_downtime: options.zero_downtime,
+                    cloudflare: options.cloudflare,
+                    www_redirect: options.www_redirect,
+                    wildcard: options.wildcard,
                     state: State::Provisioning,
                     environment_id: self.config.environment.as_str(),
                     attempt: 1,
@@ -127,7 +161,11 @@ impl CloudDomains {
             .found_or_created()
             .await
         })
-        .await?;
+        .await
+        .map_err(|error| match error.downcast_ref::<HostnameError>() {
+            Some(error) => (*error).into(),
+            None => AddDomainError::from(error),
+        })?;
 
         match domain {
             FoundOrCreated::Created(domain) => {
@@ -311,7 +349,11 @@ impl CloudDomains {
             if list.action != Action::Ok {
                 self.postpone(domain, &list).await?;
             } else if let Some(found) = list.find_by_id(&cloud_id) {
-                self.apply(domain, found).await?;
+                if needs_details(domain) {
+                    self.apply_details(domain, &cloud_id).await?;
+                } else {
+                    self.apply(domain, found).await?;
+                }
             } else {
                 self.confirm_missing(domain, &cloud_id).await?;
             }
@@ -359,11 +401,17 @@ impl CloudDomains {
             return Ok(());
         };
         if let Some(created) = outcome.domain() {
+            let state = if domain.zero_downtime {
+                State::PreVerifying
+            } else {
+                State::PendingDns
+            };
+            let records = records_for(created, domain.options(), state).unwrap_or_default();
             let updated = self
                 .update(domain, Announce::Nothing, |row| {
-                    row.state(State::PendingDns)
+                    row.state(state)
                         .cloud_id(created.id.as_str())
-                        .records(Json(created.records.clone().unwrap_or_default()))
+                        .records(Json(records.clone()))
                         .create_refused_at(None::<Timestamp>)
                         .operator_error(None::<OperatorError>)
                         .next_check_at(now())
@@ -469,7 +517,10 @@ impl CloudDomains {
         }
 
         let key = format!("{}-{}", domain.id, domain.attempt);
-        let outcome = self.cloud.create(&domain.environment_id, &domain.hostname, &key).await;
+        let outcome = self
+            .cloud
+            .create(&domain.environment_id, &domain.hostname, domain.options(), &key)
+            .await;
 
         // Laravel Cloud answers these when the request created nothing.
         let sent_at = match outcome.action {
@@ -529,6 +580,17 @@ impl CloudDomains {
         Ok(false)
     }
 
+    /// Gets what the list leaves out about a domain that it has.
+    async fn apply_details(&self, domain: &mut Domain, cloud_id: &str) -> laravel::Result<()> {
+        let outcome = self.cloud.get(cloud_id).await;
+        if let Some(found) = outcome.domain() {
+            return self.apply(domain, found).await;
+        }
+
+        // A 404 contradicts the list, so it doesn't confirm that the domain is gone.
+        self.postpone(domain, &outcome).await
+    }
+
     /// Gets a domain that is missing from the list, because pages can shift between requests.
     async fn confirm_missing(&self, domain: &mut Domain, cloud_id: &str) -> laravel::Result<()> {
         let outcome = self.cloud.get(cloud_id).await;
@@ -568,10 +630,14 @@ impl CloudDomains {
     /// Records what Laravel Cloud says about a domain.
     async fn apply(&self, domain: &mut Domain, found: &CloudDomain) -> laravel::Result<()> {
         let now = now();
-        let (state, reason) = state_for(
-            found.hostname_status.as_deref(),
-            found.ssl_status.as_deref(),
-            found.origin_status.as_deref(),
+        let options = domain.options();
+        let [hostname_status, ssl_status, origin_status] = &found.statuses(options);
+        let (state, reason) = next_state(
+            domain.state,
+            found.stage.as_deref(),
+            hostname_status.as_deref(),
+            ssl_status.as_deref(),
+            origin_status.as_deref(),
         );
 
         let (state, reason, activated_at, next_check_at, announce) = if domain.is_active() {
@@ -595,6 +661,11 @@ impl CloudDomains {
             let (activated_at, next_check_at, announce) = match state {
                 State::Active => (Some(now), Some(now + ACTIVE_INTERVAL), Announce::Activated),
                 State::NeedsAttention => (domain.activated_at, None, Announce::NeedsAttention),
+                State::PreVerified if domain.state != State::PreVerified => (
+                    domain.activated_at,
+                    Some(next_pending_check(domain, now)),
+                    Announce::PreVerified,
+                ),
                 _ => (
                     domain.activated_at,
                     Some(next_pending_check(domain, now)),
@@ -605,19 +676,27 @@ impl CloudDomains {
             (state, reason, activated_at, next_check_at, announce)
         };
 
+        // A setup that failed before the domain was verified isn't ready for the switch either.
+        let shown_for = if domain.state == State::PreVerifying && state == State::NeedsAttention {
+            domain.state
+        } else {
+            state
+        };
+        let records = records_for(found, options, shown_for);
+
         self.update(domain, announce, |row| {
             let row = row
                 .state(state)
                 .reason(reason)
-                .hostname_status(found.hostname_status.clone())
-                .ssl_status(found.ssl_status.clone())
-                .origin_status(found.origin_status.clone())
+                .hostname_status(hostname_status.clone())
+                .ssl_status(ssl_status.clone())
+                .origin_status(origin_status.clone())
                 .operator_error(None::<OperatorError>)
                 .activated_at(activated_at)
                 .checked_at(now)
                 .next_check_at(next_check_at);
 
-            match &found.records {
+            match &records {
                 Some(records) => row.records(Json(records.clone())),
                 None => row,
             }
@@ -778,6 +857,54 @@ pub(crate) fn wake_time(due: Timestamp, now: Timestamp) -> Option<Timestamp> {
     (run_at <= now + MAX_DELAY).then_some(run_at)
 }
 
+/// Makes other requests that add a hostname wait until the current transaction ends, because a unique
+/// index can't see an overlap.
+async fn lock_adds() -> laravel::Result<()> {
+    // Updating the row takes the same lock as inserting it. Ignoring one that exists takes a weaker
+    // lock on some databases, and two requests that then need the stronger one deadlock.
+    db::table("cloud_domain_locks")
+        .upsert(values! { name: "add" }, ["name"], ["name"])
+        .await?;
+
+    Ok(())
+}
+
+/// Whether a new domain would cover a name that another domain covers. An owner may add hostnames
+/// below their own wildcard.
+async fn overlaps(owner_type: &str, owner_id: &str, hostname: &str, options: DomainOptions) -> laravel::Result<bool> {
+    let www_name = options.www_redirect.map(|_| hostname::with_www(hostname));
+    let mut names = hostname::parents(hostname);
+    names.extend(www_name.as_deref());
+    let below = options
+        .wildcard
+        .then(|| Domain::hostname.ends_with(format!(".{hostname}")));
+
+    // Reads that don't lock may answer from a snapshot that the caller's transaction took before the
+    // lock. MySQL and MariaDB lock all that the first one reads, so it needs only the index, and leaves
+    // the rows to other jobs. MariaDB still reads the rows when it repeats a prepared statement.
+    let ids = Domain::query()
+        .filter(any([Some(Domain::hostname.is_in(names)), below].into_iter().flatten()))
+        .shared_lock()
+        .pluck(Domain::id)
+        .await?;
+    let others = Domain::query()
+        .filter(Domain::id.is_in(ids))
+        .shared_lock()
+        .get()
+        .await?;
+
+    Ok(others.iter().any(|other| {
+        let same_owner = other.owner_type == owner_type && other.owner_id == owner_id;
+        let is_wildcard_above = other.wildcard && hostname::is_below(hostname, &other.hostname);
+        let is_below_wildcard = options.wildcard && hostname::is_below(&other.hostname, hostname);
+
+        // Laravel Cloud can't connect one name twice, not even for one owner.
+        www_name.as_ref() == Some(&other.hostname)
+            || other.www_name().is_some_and(|name| name == hostname)
+            || (!same_owner && (is_wildcard_above || is_below_wildcard))
+    }))
+}
+
 /// Locks a domain for the current transaction, unless it changed since it was read.
 async fn lock_unchanged(domain: &Domain) -> laravel::Result<Option<Domain>> {
     let current = Domain::query().lock_for_update().find(domain.id).await?;
@@ -809,6 +936,22 @@ fn create_is_too_old_to_repeat(domain: &Domain) -> bool {
         .is_some_and(|sent_at| sent_at + IDEMPOTENCY_WINDOW <= now())
 }
 
+/// Whether the list leaves out something that decides a domain's state.
+const fn needs_details(domain: &Domain) -> bool {
+    matches!(domain.state, State::PreVerifying) || domain.www_redirect.is_some() || domain.wildcard
+}
+
+/// The records to show to the customer of a domain in a state, if the response had any.
+fn records_for(found: &CloudDomain, options: DomainOptions, state: State) -> Option<Vec<DnsRecord>> {
+    let mut records = found.records(options)?;
+    if state == State::PreVerifying {
+        // Without these, nobody switches too early.
+        records.retain(|record| record.purpose != "origin");
+    }
+
+    Some(records)
+}
+
 /// Checks a new setup every minute, because most customers publish their records right away.
 fn next_pending_check(domain: &Domain, now: Timestamp) -> Timestamp {
     if domain.create_sent_at.is_some_and(|sent_at| sent_at + FAST_WINDOW > now) {
@@ -821,6 +964,30 @@ fn next_pending_check(domain: &Domain, now: Timestamp) -> Timestamp {
     now + PENDING_INTERVAL
 }
 
+/// Decides the next state of a domain that Laravel Cloud has.
+fn next_state(
+    current: State,
+    stage: Option<&str>,
+    hostname: Option<&str>,
+    ssl: Option<&str>,
+    origin: Option<&str>,
+) -> (State, Option<Reason>) {
+    let next = state_for(hostname, ssl, origin);
+    if !matches!(current, State::PreVerifying | State::PreVerified)
+        || matches!(next.0, State::Active | State::NeedsAttention)
+    {
+        return next;
+    }
+
+    // The hostname may still be pending here, because Laravel Cloud confirms who owns a proxied one
+    // only after the switch.
+    if stage == Some("origin") && ssl == Some("verified") {
+        (State::PreVerified, None)
+    } else {
+        (current, None)
+    }
+}
+
 /// Decides the state that a set of provider statuses leads to. Values we don't know never activate
 /// a domain.
 pub(crate) fn state_for(hostname: Option<&str>, ssl: Option<&str>, origin: Option<&str>) -> (State, Option<Reason>) {
@@ -828,10 +995,7 @@ pub(crate) fn state_for(hostname: Option<&str>, ssl: Option<&str>, origin: Optio
 
     if [hostname, ssl, origin].iter().all(|status| *status == verified) {
         (State::Active, None)
-    } else if [hostname, ssl, origin]
-        .iter()
-        .any(|status| matches!(status, Some("failed" | "disabled")))
-    {
+    } else if [hostname, ssl, origin].into_iter().any(is_failure) {
         (State::NeedsAttention, Some(Reason::SetupFailed))
     } else if hostname == verified && origin == verified {
         (State::PendingTls, None)

@@ -47,6 +47,16 @@ func (Site) MorphName() string { return "website" }
 
 func (*Team) OwnsDomains() {}
 
+// Account has keys that look the same as a team's.
+type Account struct {
+	model.Model
+
+	ID int64
+}
+
+func (Account) TableName() string { return "teams" }
+func (*Account) OwnsDomains()     {}
+
 func databaseURL() string {
 	if url := os.Getenv("TEST_DATABASE_URL"); url != "" {
 		return url
@@ -59,7 +69,7 @@ func options(configure ...func(*clouddomains.Config)) laravel.Options {
 	return laravel.Options{
 		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver},
 		Packages: []laravel.Package{clouddomains.New(configure...)},
-		Morphs:   []any{Team{}, Site{}},
+		Morphs:   []any{Team{}, Site{}, Account{}},
 		Migrations: []db.Migration{{Name: "2025_01_01_000000_create_application_tables", Run: func(ctx context.Context) error {
 			if err := queue.CreateTables(ctx); err != nil {
 				return err
@@ -142,6 +152,14 @@ func add(t testing.TB, client *laraveltest.Client, team *Team, hostname string) 
 	return domain
 }
 
+func addWith(t testing.TB, client *laraveltest.Client, team *Team, hostname string, options clouddomains.Options) *clouddomains.Domain {
+	t.Helper()
+	domain, err := clouddomains.AddWith(client.Context(), team, hostname, options)
+	must(t, err)
+
+	return domain
+}
+
 func resolve(t testing.TB, client *laraveltest.Client, hostname string) *clouddomains.Domain {
 	t.Helper()
 	domain, err := clouddomains.Resolve(client.Context(), hostname)
@@ -170,6 +188,33 @@ func deref[T any](p *T) T {
 	}
 
 	return *p
+}
+
+// domainOptions are a domain's options in the fixtures.
+type domainOptions struct {
+	ZeroDowntime bool                     `json:"zero_downtime"`
+	Cloudflare   clouddomains.Cloudflare  `json:"cloudflare"`
+	WWWRedirect  clouddomains.WWWRedirect `json:"www_redirect"`
+	Wildcard     bool                     `json:"wildcard"`
+}
+
+func (o domainOptions) options() clouddomains.Options { return clouddomains.Options(o) }
+
+// expectCode checks an error against its code in the fixtures.
+func expectCode(t testing.TB, what string, err error, code string) {
+	t.Helper()
+	want, known := map[string]error{
+		"":                     nil,
+		"hostname_unavailable": clouddomains.ErrHostnameUnavailable,
+		"invalid_hostname":     clouddomains.ErrInvalidHostname,
+		"reserved_hostname":    clouddomains.ErrReservedHostname,
+	}[code]
+	if !known {
+		t.Fatalf("unknown error code %q", code)
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("%s: got error %v, want %q", what, err, code)
+	}
 }
 
 // fixture reads a file from the monorepo. The module doesn't include it.

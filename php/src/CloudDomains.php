@@ -7,7 +7,7 @@ use Xavizera\CloudDomains\Testing\CloudDomainsFake;
 
 /**
  * @method static Domain|null resolve(string $hostname)
- * @method static Domain add(\Illuminate\Database\Eloquent\Model $owner, string $hostname)
+ * @method static Domain add(\Illuminate\Database\Eloquent\Model $owner, string $hostname, ?DomainOptions $options = null)
  *
  * @see DomainManager
  */

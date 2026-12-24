@@ -12,10 +12,13 @@ use serde_json::Value;
 
 use super::{Team, cloud_answer, configure, fixture, operation, resolved_owner, work};
 use crate::cloud::{Client, Cloud};
-use crate::events::{DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainNeedsOperator, DomainRemoved};
+use crate::events::{
+    DomainActivated, DomainDeactivated, DomainNeedsAttention, DomainNeedsOperator, DomainPreVerified, DomainRemoved,
+};
 use crate::lifecycle::CloudDomains;
 use crate::{
-    AddDomainError, CloudDomainsConfig, Domain, HasCustomDomains, HostnameError, OperatorError, Reason, State,
+    AddDomainError, CloudDomainsConfig, Domain, DomainOptions, HasCustomDomains, HostnameError, OperatorError, Reason,
+    State,
 };
 
 #[derive(Deserialize)]
@@ -51,6 +54,8 @@ struct Add {
     owner: String,
     hostname: String,
     r#as: Option<String>,
+    #[serde(default)]
+    options: DomainOptions,
     error: Option<String>,
 }
 
@@ -61,6 +66,9 @@ struct Expect {
     claims: BTreeMap<String, Option<Claim>>,
     #[serde(default)]
     statuses: BTreeMap<String, [Option<String>; 3]>,
+    /// The purposes of each claim's DNS records.
+    #[serde(default)]
+    records: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     resolves_to: BTreeMap<String, Option<String>>,
     #[serde(default)]
@@ -126,6 +134,7 @@ fn create_app(log: &SharedLog) -> Application {
                 };
             }
 
+            record!(DomainPreVerified);
             record!(DomainActivated);
             record!(DomainDeactivated);
             record!(DomainNeedsAttention);
@@ -169,7 +178,10 @@ async fn run_step(
             let id = owner_id(&step.owner);
             let team = Team::first_or_create(Team::id.eq(id), create!(Team { .. })).await?;
 
-            match (team.add_custom_domain(&step.hostname).await, step.error.as_deref()) {
+            match (
+                team.add_custom_domain_with(&step.hostname, step.options).await,
+                step.error.as_deref(),
+            ) {
                 (Ok(domain), None) => {
                     claims.extend(step.r#as.map(|name| (name, domain.id)));
                 }
@@ -240,6 +252,11 @@ async fn expect(log: &SharedLog, claims: &BTreeMap<String, Uuid>, expected: Expe
         let domain = Domain::find(claims[&name]).await?.expect("the claim");
         let found = [domain.hostname_status, domain.ssl_status, domain.origin_status];
         assert_eq!(found, statuses, "statuses of {name}");
+    }
+    for (name, purposes) in expected.records {
+        let domain = Domain::find(claims[&name]).await?.expect("the claim");
+        let found: Vec<_> = domain.dns_records().iter().map(|record| &record.purpose).collect();
+        assert_eq!(found, purposes.iter().collect::<Vec<_>>(), "records of {name}");
     }
     for (hostname, owner) in expected.resolves_to {
         let resolved = resolved_owner(&hostname).await?.map(|id| format!("team:{id}"));
