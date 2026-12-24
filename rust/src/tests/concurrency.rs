@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use laravel::db;
 use laravel::event;
@@ -374,6 +375,7 @@ async fn parallel_work_stays_correct() -> laravel::Result<()> {
         only_one_of_two_overlapping_domains_is_added(&app).await?;
         parallel_owners_get_different_hostnames(&app).await?;
         an_add_inside_a_transaction_sees_other_changes(&app).await?;
+        adding_a_wildcard_does_not_block_unrelated_domains(&app).await?;
         parallel_workers_make_one_attempt(&app).await?;
         a_removal_inside_a_transaction_sees_other_changes(&app).await?;
     }
@@ -515,6 +517,37 @@ async fn an_add_inside_a_transaction_sees_other_changes(app: &Application) -> la
             assert_eq!(error.downcast_ref(), Some(&HostnameError::Unavailable), "{error:?}");
         }
         assert_eq!(Domain::query().count().await?, 1);
+
+        Ok(())
+    })
+    .await
+}
+
+/// The search below a wildcard reads every hostname. It must not lock the rows that jobs change.
+async fn adding_a_wildcard_does_not_block_unrelated_domains(app: &Application) -> laravel::Result<()> {
+    if database_url().starts_with("mariadb") {
+        // MariaDB reads the rows, not only the index, when it repeats a prepared statement.
+        return Ok(());
+    }
+
+    let teams = reset_with_teams(app).await?;
+
+    app.scope(async || {
+        let mut domain = teams[0].add_custom_domain("portal.example.com").await?;
+
+        db::transaction(async |_| {
+            teams[1].add_custom_domain_with("example.org", WILDCARD).await?;
+            let (other_app, mut other) = (app.clone(), domain.clone());
+            let change = tokio::spawn(async move { other_app.scope(async move || other.remove().await).await });
+
+            tokio::time::timeout(Duration::from_secs(5), change)
+                .await
+                .expect("the change doesn't wait for the transaction")?
+        })
+        .await?;
+
+        domain.refresh().await?;
+        assert_eq!(domain.state, State::Removing);
 
         Ok(())
     })

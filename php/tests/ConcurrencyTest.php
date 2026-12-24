@@ -282,16 +282,10 @@ final class ConcurrencyTest extends TestCase
     #[Test]
     public function a_removal_inside_a_transaction_sees_other_changes(): void
     {
-        $driver = DB::connection()->getDriverName();
-
-        if ($driver === 'sqlite') {
-            $this->markTestSkipped('Needs MySQL, MariaDB or PostgreSQL.');
-        }
-
-        config(['database.connections.other' => DB::connection()->getConfig()]);
+        $this->needsAnotherConnection();
         $domain = $this->team()->addCustomDomain('portal.example.com');
 
-        if ($driver === 'mariadb') {
+        if (DB::getDriverName() === 'mariadb') {
             // MariaDB can refuse to lock a changed row. MySQL never does.
             DB::statement('set session innodb_snapshot_isolation = off');
         }
@@ -305,6 +299,69 @@ final class ConcurrencyTest extends TestCase
 
         DB::purge('other');
         $this->assertSame(DomainState::Removing, $domain->refresh()->state);
+    }
+
+    /**
+     * The search below a wildcard reads every hostname. It must not lock the rows that jobs change.
+     */
+    #[Test]
+    public function adding_a_wildcard_does_not_block_unrelated_domains(): void
+    {
+        $this->needsAnotherConnection();
+        $domain = $this->team()->addCustomDomain('portal.example.com');
+        DB::connection('other')->statement(DB::getDriverName() === 'pgsql' ? "set lock_timeout = '1s'" : 'set session innodb_lock_wait_timeout = 1');
+
+        DB::transaction(function () use ($domain) {
+            $this->team()->addCustomDomain('example.org', new DomainOptions(wildcard: true));
+
+            DB::connection('other')->table('cloud_domains')->where('id', $domain->id)->update(['state' => 'removing']);
+        });
+
+        DB::purge('other');
+        $this->assertSame(DomainState::Removing, $domain->refresh()->state);
+    }
+
+    /**
+     * On MySQL, a transaction keeps reading rows as they were when it started.
+     */
+    #[Test]
+    public function an_add_inside_a_transaction_sees_other_domains(): void
+    {
+        $this->needsAnotherConnection();
+        [$first, $second] = [$this->team(), $this->team()];
+
+        if (DB::getDriverName() === 'mariadb') {
+            // MariaDB can refuse to lock a changed row. MySQL never does.
+            DB::statement('set session innodb_snapshot_isolation = off');
+        }
+
+        DB::transaction(function () use ($first, $second) {
+            $this->assertSame(0, Domain::query()->count());
+
+            config(['cloud-domains.database' => 'other']);
+            $first->addCustomDomain('example.com', new DomainOptions(wildcard: true));
+            config(['cloud-domains.database' => null]);
+
+            try {
+                $second->addCustomDomain('shop.example.com');
+                $this->fail('The hostname was available.');
+            } catch (HostnameUnavailable) {
+                //
+            }
+        });
+
+        DB::purge('other');
+        $this->assertSame(1, Domain::query()->count());
+    }
+
+    private function needsAnotherConnection(): void
+    {
+        if (DB::getDriverName() === 'sqlite') {
+            $this->markTestSkipped('Needs MySQL, MariaDB or PostgreSQL.');
+        }
+
+        // Models save through the connection's name, so a copy of the first one's name would use that one.
+        config(['database.connections.other' => [...DB::connection()->getConfig(), 'name' => 'other']]);
     }
 
     private function lifecycle(): DomainLifecycle

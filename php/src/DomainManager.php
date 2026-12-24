@@ -67,9 +67,7 @@ class DomainManager
             return $domain;
         }
 
-        $owned = $domain->owner_type === $owner->getMorphClass() && (string) $domain->owner_id === (string) $owner->getKey();
-
-        if (! $owned || $domain->state === DomainState::Removing) {
+        if (! $this->owns($owner, $domain) || $domain->state === DomainState::Removing) {
             throw new HostnameUnavailable;
         }
 
@@ -117,32 +115,41 @@ class DomainManager
      */
     private function overlaps(Model $owner, string $hostname, DomainOptions $options): bool
     {
-        // A locking read sees what others committed, even if the caller's transaction started before that.
-        $exists = fn (Builder $query): bool => $query->lockForUpdate()->first() !== null;
-
-        // Laravel Cloud can't connect one name twice, not even for the same owner.
-        if ($options->wwwRedirect !== null && $exists(Domain::query()->where('hostname', 'www.'.$hostname))) {
-            return true;
-        }
-
-        if (str_starts_with($hostname, 'www.')
-            && $exists(Domain::query()->where('hostname', substr($hostname, 4))->whereNotNull('www_redirect'))) {
-            return true;
-        }
-
-        $strangers = fn (): Builder => Domain::query()->whereNot(fn (Builder $query) => $query
-            ->where('owner_type', $owner->getMorphClass())
-            ->where('owner_id', $owner->getKey()));
-
+        $wwwName = $options->wwwRedirect !== null ? 'www.'.$hostname : null;
+        $names = $wwwName !== null ? [$wwwName] : [];
         $labels = explode('.', $hostname);
-        $parents = [];
 
         for ($i = 1; $i < count($labels) - 1; $i++) {
-            $parents[] = implode('.', array_slice($labels, $i));
+            $names[] = implode('.', array_slice($labels, $i));
         }
 
-        return ($parents !== [] && $exists($strangers()->whereIn('hostname', $parents)->where('wildcard', true)))
-            || ($options->wildcard && $exists($strangers()->whereLike('hostname', '%.'.$hostname)));
+        // Locking reads see what others committed, even if the caller's transaction started before that. MySQL and
+        // MariaDB lock all that the first one reads, so it needs only the index, and leaves the rows to other jobs.
+        $ids = Domain::query()
+            ->whereIn('hostname', $names)
+            ->when($options->wildcard, fn (Builder $query) => $query->orWhereLike('hostname', '%.'.$hostname))
+            ->sharedLock()
+            ->pluck('id');
+
+        if ($ids->isEmpty()) {
+            return false;
+        }
+
+        return Domain::query()->whereKey($ids)->sharedLock()->get()->contains(function (Domain $other) use ($owner, $hostname, $options, $wwwName) {
+            // Laravel Cloud can't connect one name twice, not even for the same owner.
+            if ($other->hostname === $wwwName || ($other->www_redirect !== null && 'www.'.$other->hostname === $hostname)) {
+                return true;
+            }
+
+            return ! $this->owns($owner, $other)
+                && (($other->wildcard && str_ends_with($hostname, '.'.$other->hostname))
+                    || ($options->wildcard && str_ends_with($other->hostname, '.'.$hostname)));
+        });
+    }
+
+    private function owns(Model $owner, Domain $domain): bool
+    {
+        return $domain->owner_type === $owner->getMorphClass() && (string) $domain->owner_id === (string) $owner->getKey();
     }
 
     /**

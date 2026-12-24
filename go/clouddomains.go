@@ -346,17 +346,22 @@ func (c *CloudDomains) claim(ctx context.Context, added Domain) (Domain, error) 
 		return Domain{}, err
 	}
 
-	// The read has to lock, because a database may otherwise answer from a
-	// snapshot that is older than our turn.
+	// These reads have to lock, because a database may otherwise answer from a
+	// snapshot that is older than our turn. MySQL and MariaDB lock all that the
+	// first one reads, so it needs only the index, and leaves the rows to jobs.
 	names := append(parentsOf(added.Hostname), added.Hostname)
 	if added.WWWRedirect != nil {
 		names = append(names, added.www())
 	}
-	query := model.Query[Domain]().SharedLock().WhereIn("hostname", names)
+	query := db.Table("cloud_domains").SharedLock().WhereIn("hostname", names)
 	if added.Wildcard {
 		query = query.OrWhere("hostname", "like", "%."+added.Hostname)
 	}
-	claims, err := query.Get(ctx)
+	ids, err := query.Pluck[uuid.UUID](ctx, "id")
+	if err != nil {
+		return Domain{}, err
+	}
+	claims, err := model.Query[Domain]().SharedLock().WhereIn("id", ids).Get(ctx)
 	if err != nil {
 		return Domain{}, err
 	}

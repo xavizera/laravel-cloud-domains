@@ -94,6 +94,8 @@ Adding a hostname that the owner already has returns the claim as it is, even if
 
 A unique index can't see an overlap, so steps 2 to 5 run in one transaction that first locks a row in `cloud_domain_locks`. Every add uses the same row, named `add`, so that adds take turns. A lock for each group of hostnames isn't enough: the reads below also lock the gaps between rows on MySQL and MariaDB, so unrelated adds could deadlock. Create or update the row with one upsert, which locks it either way. Inserting it only if it's missing takes a weaker lock on some databases, and two transactions that then want the stronger one deadlock. Read the other claims with a locking read, because a database may otherwise answer from a snapshot that is older than the lock.
 
+The search below a `wildcard` can't use a range of the index, so MySQL and MariaDB lock every entry that it reads. Search for the IDs only, with a shared lock: the index on the hostname has everything this needs, so the rows themselves stay free. Then read the claims that were found by ID, with a shared lock too. Otherwise, checks and removals of every other claim wait until the add commits. MariaDB still locks the rows when it repeats a prepared statement, which a driver that keeps its statements does.
+
 The first owner to add a hostname holds it until they remove it. We don't check who owns a hostname. Cloud checks that it points to the application, which doesn't show which tenant it belongs to.
 
 ## Provider statuses
@@ -223,6 +225,9 @@ The two longest intervals end 5 minutes before a full hour. A job runs a little 
 ## Tested by each package, not by scenarios
 
 - Several owners adding the same hostname at the same time.
+- Adding a wildcard inside a transaction doesn't block a change to an unrelated claim.
+- Adding inside a transaction that started before another owner added a wildcard above the hostname.
+- Owners of two types with the same key, for the same hostname and for a hostname below a wildcard.
 - One owner adding a wildcard while another adds a hostname below it. Exactly one succeeds. The same for a `www_redirect` and its `www.` name.
 - Each kind of overlap, in both orders, and an owner adding a hostname below their own wildcard.
 - Resolving: an exact hostname wins over a wildcard, also when its owner is gone. A name two labels below a wildcard doesn't resolve.

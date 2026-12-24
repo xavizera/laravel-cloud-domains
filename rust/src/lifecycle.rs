@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use laravel::config::Config;
 use laravel::container::Inject;
-use laravel::db::{self, Builder, Json, all, any, values};
+use laravel::db::{self, Builder, Json, any, values};
 use laravel::http::client::reqwest::Url;
 use laravel::model::{FoundOrCreated, create};
 use laravel::queue::{self, Job, PendingDispatch};
@@ -875,17 +875,21 @@ async fn overlaps(owner_type: &str, owner_id: &str, hostname: &str, options: Dom
     let www_name = options.www_redirect.map(|_| hostname::with_www(hostname));
     let mut names = hostname::parents(hostname);
     names.extend(www_name.as_deref());
-    let below = options.wildcard.then(|| {
-        all([
-            Domain::hostname.ends_with(format!(".{hostname}")),
-            any([Domain::owner_type.ne(owner_type), Domain::owner_id.ne(owner_id)]),
-        ])
-    });
+    let below = options
+        .wildcard
+        .then(|| Domain::hostname.ends_with(format!(".{hostname}")));
 
-    // Another read may answer from a snapshot that the caller's transaction took before the lock.
-    let others = Domain::query()
+    // Reads that don't lock may answer from a snapshot that the caller's transaction took before the
+    // lock. MySQL and MariaDB lock all that the first one reads, so it needs only the index, and leaves
+    // the rows to other jobs. MariaDB still reads the rows when it repeats a prepared statement.
+    let ids = Domain::query()
         .filter(any([Some(Domain::hostname.is_in(names)), below].into_iter().flatten()))
-        .lock_for_update()
+        .shared_lock()
+        .pluck(Domain::id)
+        .await?;
+    let others = Domain::query()
+        .filter(Domain::id.is_in(ids))
+        .shared_lock()
         .get()
         .await?;
 

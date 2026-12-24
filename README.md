@@ -123,7 +123,7 @@ The package doesn't know who may manage a team's domains, so authorize the user 
 
 [Read what can go wrong](#know-who-owns-a-domain) if you don't check.
 
-Adding domains takes turns. If you add one inside a transaction of your own, keep it short, because other requests that add a domain wait until it ends.
+Adding domains takes turns. If you add one inside a transaction of your own, keep it short, because other requests that add a domain wait until it ends. On MySQL and MariaDB, jobs that finish removing a domain may wait too, if you add it with `wildcard`.
 
 ### Choose how it connects
 

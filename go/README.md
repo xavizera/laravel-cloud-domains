@@ -146,7 +146,7 @@ A wildcard reserves every subdomain for its owner:
 > [!IMPORTANT]
 > `ZeroDowntime`, `Wildcard` and `CloudflareProxy` need `_acme-challenge` records for the certificate. Tell your customers to keep them published after the domain is active, because renewing the certificate needs them. On Cloudflare, these records must be "DNS only", even if the hostname itself is proxied.
 
-`Add` and `AddWith` take turns, so that two owners can't add names that overlap. If you call them inside a transaction of your own, keep it short, because other owners can't add a domain until it ends.
+`Add` and `AddWith` take turns, so that two owners can't add names that overlap. If you call them inside a transaction of your own, keep it short, because other owners can't add a domain until it ends. On MySQL and MariaDB, jobs that finish removing a domain may wait too, if you add it with `Wildcard`.
 
 ### Move a domain without downtime
 

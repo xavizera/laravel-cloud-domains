@@ -111,7 +111,7 @@ A `HostnameError` is `Invalid`, `Reserved` or `Unavailable`. The other errors ar
 
 The package doesn't know who may manage a team's domains, so authorize the user first.
 
-Adding domains takes turns. If you add one inside a transaction of your own, keep it short, because other requests that add a domain wait until it ends.
+Adding domains takes turns. If you add one inside a transaction of your own, keep it short, because other requests that add a domain wait until it ends. On MySQL and MariaDB, jobs that check or remove a domain may wait too, if you add it with `wildcard`.
 
 > [!WARNING]
 > Laravel Cloud checks that a domain points to your application, but it can't tell which of your tenants owns it. If you don't trust every tenant, verify who owns a domain yourself before you call `add_custom_domain`.

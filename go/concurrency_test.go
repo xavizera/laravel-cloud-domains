@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/eventtest"
@@ -302,6 +303,31 @@ func TestParallelOwnersCanAddUnrelatedDomains(t *testing.T) {
 	}
 
 	client.AssertDatabaseCount("cloud_domains", rounds*owners)
+}
+
+// The search below a wildcard reads every hostname. It must not lock the rows
+// that jobs change.
+func TestAddingAWildcardDoesNotBlockUnrelatedDomains(t *testing.T) {
+	client := newSharedApp(t)
+	ctx := client.Context()
+	domain := add(t, client, newTeam(t, client), "portal.example.com")
+	team := newTeam(t, client)
+
+	must(t, db.Transaction(ctx, func(tx context.Context) error {
+		if _, err := clouddomains.AddWith(tx, team, "example.org", clouddomains.Options{Wildcard: true}); err != nil {
+			return err
+		}
+
+		// This uses another connection, and would wait for the transaction.
+		short, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, err := model.Query[clouddomains.Domain]().WhereEq("id", domain.ID).Update(short, db.Values{"state": clouddomains.StateRemoving})
+
+		return err
+	}))
+
+	client.Refresh(domain)
+	equal(t, "state", domain.State, clouddomains.StateRemoving)
 }
 
 // On MySQL, a transaction keeps reading rows as they were when it started. The
