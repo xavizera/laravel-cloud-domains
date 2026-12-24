@@ -39,6 +39,7 @@ use Xavizera\CloudDomains\Exceptions\InvalidHostname;
 use Xavizera\CloudDomains\Exceptions\MissingConfiguration;
 use Xavizera\CloudDomains\Http\Middleware\ResolveCustomDomain;
 use Xavizera\CloudDomains\Jobs\WakeDomains;
+use Xavizera\CloudDomains\Tests\Fixtures\Account;
 
 final class DomainTest extends TestCase
 {
@@ -560,6 +561,18 @@ final class DomainTest extends TestCase
         $fake->finishRemoval($domain);
 
         $this->assertEquals($second->id, $second->addCustomDomain('portal.example.com')->owner_id);
+    }
+
+    #[Test]
+    public function owners_of_another_kind_with_the_same_key_stay_apart(): void
+    {
+        $team = $this->team();
+        $account = Account::query()->findOrFail($team->id);
+        $team->addCustomDomain('example.com', new DomainOptions(wildcard: true));
+
+        $this->assertUnavailable(fn () => $account->addCustomDomain('example.com'));
+        $this->assertUnavailable(fn () => $account->addCustomDomain('shop.example.com'));
+        $this->assertSame(0, $account->customDomains()->count());
     }
 
     #[Test]

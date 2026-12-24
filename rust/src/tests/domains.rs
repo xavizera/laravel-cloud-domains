@@ -121,6 +121,12 @@ async fn owners_of_another_kind_with_the_same_key_stay_apart(app: Application) -
         Some(HostnameError::Unavailable)
     );
 
+    team.add_custom_domain_with("example.org", WILDCARD).await?;
+    assert_eq!(
+        hostname_error(account.add_custom_domain("shop.example.org").await),
+        Some(HostnameError::Unavailable)
+    );
+
     Ok(())
 }
 

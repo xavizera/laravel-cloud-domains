@@ -47,6 +47,16 @@ func (Site) MorphName() string { return "website" }
 
 func (*Team) OwnsDomains() {}
 
+// Account has keys that look the same as a team's.
+type Account struct {
+	model.Model
+
+	ID int64
+}
+
+func (Account) TableName() string { return "teams" }
+func (*Account) OwnsDomains()     {}
+
 func databaseURL() string {
 	if url := os.Getenv("TEST_DATABASE_URL"); url != "" {
 		return url
@@ -59,7 +69,7 @@ func options(configure ...func(*clouddomains.Config)) laravel.Options {
 	return laravel.Options{
 		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver},
 		Packages: []laravel.Package{clouddomains.New(configure...)},
-		Morphs:   []any{Team{}, Site{}},
+		Morphs:   []any{Team{}, Site{}, Account{}},
 		Migrations: []db.Migration{{Name: "2025_01_01_000000_create_application_tables", Run: func(ctx context.Context) error {
 			if err := queue.CreateTables(ctx); err != nil {
 				return err

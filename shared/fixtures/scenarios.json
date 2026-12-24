@@ -4061,6 +4061,458 @@
       ]
     },
     {
+      "name": "a pre-verified domain deleted on Cloud stops resolving",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a",
+            "options": {
+              "zero_downtime": true
+            }
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pre-verifying"
+            ],
+            "list": [
+              "list-pending"
+            ],
+            "get": [
+              "domain-pre-verifying"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pre_verifying",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create",
+              "list",
+              "get"
+            ],
+            "records": {
+              "a": [
+                "ownership",
+                "certificate"
+              ]
+            }
+          }
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-pending"
+            ],
+            "get": [
+              "domain-pre-verified"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pre_verified",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": "team:1"
+            },
+            "events": [
+              "DomainPreVerified"
+            ],
+            "requests": [
+              "list",
+              "get"
+            ],
+            "records": {
+              "a": [
+                "ownership",
+                "certificate",
+                "origin"
+              ]
+            }
+          }
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-without-claim"
+            ],
+            "get": [
+              404
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "needs_attention",
+                "reason": "setup_failed",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "list",
+              "get"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "a failed zero downtime domain starts with its pre-verification again",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a",
+            "options": {
+              "zero_downtime": true
+            }
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-pre-verifying"
+            ],
+            "list": [
+              "list-pending"
+            ],
+            "get": [
+              "domain-pre-verifying"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pre_verifying",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create",
+              "list",
+              "get"
+            ],
+            "records": {
+              "a": [
+                "ownership",
+                "certificate"
+              ]
+            }
+          }
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-failed"
+            ],
+            "get": [
+              "domain-pre-verification-failed"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "cloud": {
+            "delete": [
+              204
+            ],
+            "create": [
+              "domain-pre-verifying"
+            ],
+            "list": [
+              "list-pending"
+            ],
+            "get": [
+              "domain-pre-verifying"
+            ]
+          }
+        },
+        {
+          "verify": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pre_verifying",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "list",
+              "get",
+              "delete",
+              "create",
+              "list",
+              "get"
+            ],
+            "records": {
+              "a": [
+                "ownership",
+                "certificate"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a wildcard that failed or is being removed still blocks other owners",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a",
+            "options": {
+              "wildcard": true
+            }
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-failed"
+            ],
+            "list": [
+              "list-failed"
+            ],
+            "get": [
+              "domain-failed"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "needs_attention",
+                "reason": "setup_failed",
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [
+              "DomainNeedsAttention"
+            ],
+            "requests": [
+              "create",
+              "list",
+              "get"
+            ]
+          }
+        },
+        {
+          "add": {
+            "owner": "team:2",
+            "hostname": "shop.portal.example.com",
+            "error": "hostname_unavailable"
+          }
+        },
+        {
+          "cloud": {
+            "delete": [
+              503
+            ]
+          }
+        },
+        {
+          "remove": "a"
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "removing",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "delete"
+            ]
+          }
+        },
+        {
+          "add": {
+            "owner": "team:2",
+            "hostname": "shop.portal.example.com",
+            "error": "hostname_unavailable"
+          }
+        },
+        {
+          "travel": 5
+        },
+        {
+          "cloud": {
+            "delete": [
+              204
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "add": {
+            "owner": "team:2",
+            "hostname": "shop.portal.example.com",
+            "as": "b"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a response without the hostname's records keeps the stored ones",
+      "steps": [
+        {
+          "add": {
+            "owner": "team:1",
+            "hostname": "portal.example.com",
+            "as": "a",
+            "options": {
+              "www_redirect": "www_to_root"
+            }
+          }
+        },
+        {
+          "cloud": {
+            "create": [
+              "domain-www-pending"
+            ],
+            "list": [
+              "list-verified"
+            ],
+            "get": [
+              "domain-www-pending"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "travel": 1
+        },
+        {
+          "cloud": {
+            "list": [
+              "list-verified"
+            ],
+            "get": [
+              "domain-www-without-hostname-records"
+            ]
+          }
+        },
+        {
+          "sync": true
+        },
+        {
+          "expect": {
+            "claims": {
+              "a": {
+                "state": "pending_dns",
+                "reason": null,
+                "operator_error": null
+              }
+            },
+            "resolves_to": {
+              "portal.example.com": null,
+              "www.portal.example.com": null
+            },
+            "events": [],
+            "requests": [
+              "create",
+              "list",
+              "get",
+              "list",
+              "get"
+            ],
+            "records": {
+              "a": [
+                "origin",
+                "origin"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "a name that the claim didn't ask for has no effect",
       "steps": [
         {

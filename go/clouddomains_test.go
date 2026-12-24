@@ -104,6 +104,19 @@ func TestEveryKindOfOwnerHasItsOwnDomains(t *testing.T) {
 	equal(t, "domains of an unsaved owner", count, 0)
 }
 
+func TestOwnersOfAnotherKindWithTheSameKeyStayApart(t *testing.T) {
+	client := newApp(t)
+	team := newTeam(t, client)
+	account := client.Find[Account](team.ID)
+	addWith(t, client, team, "example.com", clouddomains.Options{Wildcard: true})
+
+	for _, hostname := range []string{"example.com", "shop.example.com"} {
+		_, err := clouddomains.Add(client.Context(), &account, hostname)
+		expectCode(t, hostname, err, "hostname_unavailable")
+	}
+	client.AssertDatabaseCount("cloud_domains", 1)
+}
+
 func TestAnUnsavedOwnerIsRefused(t *testing.T) {
 	client := newApp(t)
 
