@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
@@ -19,6 +20,7 @@ use PHPUnit\Framework\Attributes\TestWith;
 use Xavizera\CloudDomains\Cloud\Action;
 use Xavizera\CloudDomains\Cloud\CloudClient;
 use Xavizera\CloudDomains\CloudDomains;
+use Xavizera\CloudDomains\CloudDomainsServiceProvider;
 use Xavizera\CloudDomains\Domain;
 use Xavizera\CloudDomains\DomainLifecycle;
 use Xavizera\CloudDomains\DomainOptions;
@@ -558,6 +560,20 @@ final class DomainTest extends TestCase
         $fake->finishRemoval($domain);
 
         $this->assertEquals($second->id, $second->addCustomDomain('portal.example.com')->owner_id);
+    }
+
+    #[Test]
+    public function every_migration_is_published_only_once(): void
+    {
+        $published = [];
+
+        foreach (array_keys(ServiceProvider::pathsToPublish(CloudDomainsServiceProvider::class)) as $path) {
+            array_push($published, ...(is_dir($path) ? (array) glob($path.'/*.php') : [$path]));
+        }
+
+        $names = array_values(array_filter(array_map(basename(...), $published), fn (string $name) => $name !== 'cloud-domains.php'));
+
+        $this->assertSame(array_map(basename(...), (array) glob(__DIR__.'/../database/migrations/*.php')), $names);
     }
 
     #[Test]
