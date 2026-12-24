@@ -191,20 +191,13 @@ impl CloudDomain {
     }
 
     /// Lists the records of every name that the options ask for, each only once. Returns `None` if
-    /// the response had none, as in lists.
+    /// the response had none for the hostname itself, as in lists.
     pub(crate) fn records(&self, options: DomainOptions) -> Option<Vec<DnsRecord>> {
-        let lists: Vec<_> = self
-            .names(options)
-            .into_iter()
-            .flatten()
-            .filter_map(|name| name.records.as_ref())
-            .collect();
-        if lists.is_empty() {
-            return None;
-        }
+        self.root.records.as_ref()?;
 
+        let names = self.names(options).into_iter().flatten();
         let mut records: Vec<DnsRecord> = Vec::new();
-        for record in lists.into_iter().flatten() {
+        for record in names.filter_map(|name| name.records.as_ref()).flatten() {
             let repeats = |other: &DnsRecord| {
                 (&other.kind, &other.name, &other.value) == (&record.kind, &record.name, &record.value)
             };

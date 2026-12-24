@@ -48,7 +48,7 @@ Cloud checks domains by itself. Send `POST /domains/{domain}/verify` only when a
 
 Show the records Cloud returned, never a guess. Give each one a purpose: `ownership`, `certificate` or `origin`. If both `origin` and `origin_cname` are present, show the A record only. Skip records with an empty name or value.
 
-The `www` and `wildcard` objects of a domain have records of their own. Show the records of the hostname first, then those of `www`, then those of the wildcard. Leave out the records of a name that the claim didn't ask for. If a record has the same type, name and value as an earlier one, show only the earlier one.
+The `www` and `wildcard` objects of a domain have records of their own. Show the records of the hostname first, then those of `www`, then those of the wildcard. Leave out the records of a name that the claim didn't ask for. If a record has the same type, name and value as an earlier one, show only the earlier one. If a response has no records for the hostname itself, keep the ones that are stored.
 
 ## Errors
 
