@@ -13,14 +13,14 @@ domain.DNSRecords // What your customer has to publish, once a job has created t
 
 ## Requirements
 
-- Go 1.27 and Laravel Go 0.5
+- Go 1.27 and Laravel Go 0.7
 - An application on Laravel Cloud, with the scheduler running, and a queue worker or a [managed queue](https://laravel.com/cloud/docs/queues)
 - MySQL, MariaDB, PostgreSQL or SQLite
 
 ## Installation
 
 ```bash
-go get github.com/xavizera/laravel-cloud-domains/go@v0.4.0
+go get github.com/xavizera/laravel-cloud-domains/go@v0.5.0
 ```
 
 The import path ends in `/go`, so name the import. Add the package to `bootstrap/app.go`, and list the models that own domains in `Morphs`:
