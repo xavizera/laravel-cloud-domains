@@ -13,7 +13,7 @@ domain.dns_records(); // What your customer has to publish, once a job has creat
 
 ## Requirements
 
-- Rust 1.99 and Laravel Rust 0.5
+- Rust 1.99 and Laravel Rust 0.7
 - An application on Laravel Cloud, with [the scheduler running, and a queue worker or a managed queue](#run-the-scheduler-and-a-queue)
 - MySQL, MariaDB, PostgreSQL or SQLite
 
